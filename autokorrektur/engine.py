@@ -1,0 +1,350 @@
+"""
+engine.py - rettemotoren. Ingen Windows-kode, kan testes hvor som helst.
+
+Prinsipp ("noisy channel"): finn ordet du mest sannsynlig MENTE, gitt det du skrev og ordet foran.
+  poeng(kandidat) = K * tastefeil_kostnad(skrevet -> kandidat)  -  log P(kandidat | forrige ord)
+Lavest poeng vinner.
+
+To situasjoner:
+  1. Ordet finnes ikke (f.eks. "jge"): velg beste kandidat hvis den er nær nok.
+  2. Ordet finnes, men er sjeldent (f.eks. "sp" fra filmtekster): rett bare hvis en kandidat
+     ett tastetrykk unna er MYE mer sannsynlig i sammenhengen (minst ~700x). Slik blir "sp" -> "så",
+     mens vanlige ord som "sa", "dem" og "ring" aldri røres.
+"""
+from __future__ import annotations
+
+import math
+import re
+import threading
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
+
+from .keyboard_model import LETTERS, LOOKALIKE, edits1, typo_cost
+from .lexicon import EN, FLOOR, NB, START, Lexicon
+
+K = 7.0                      # hvor mye én tastefeil "koster" i forhold til ordfrekvens
+REAL_WORD_PENALTY = 4.5      # hvor sikker vi må være for å endre et ord som finnes (e^4.5 ~ 90x, pluss feilkostnad)
+REAL_WORD_MAX_COST = 0.6     # bare billige enkeltfeil (nabotast, ombytte, dobbelttrykk)
+COMMON_WORD_LOGP = -12.0     # ord vanligere enn dette endres aldri
+SPLIT_COST = 0.7             # glemt mellomrom ("jegliker" -> "jeg liker")
+SPLIT_COMMON_LOGP = -6.5     # ... bare når ett av ordene er blant de ~150 vanligste
+# Endelser for bøyde former (norsk og engelsk), lengste først
+SUFFIXES = sorted({
+    "ene", "ane", "ene", "er", "en", "et", "a", "e", "t", "s", "ne", "ere", "est", "este", "ende", "ing",
+    "ingen", "ingene", "inger", "het", "heten", "else", "elsen", "lig", "lige", "ig", "ige", "isk", "iske",
+    "es", "ed", "ers", "ly", "ness", "ment", "ments", "ings", "able", "ism", "ist", "ists", "ity",
+}, key=len, reverse=True)
+# Forstavelser som kan stå foran nesten hva som helst ("utleid", "uenig", "misforstå")
+PREFIXES = {"u", "ut", "av", "inn", "opp", "ned", "om", "til", "for", "mot", "fram", "frem", "bort", "gjen",
+            "over", "under", "sam", "mis", "re", "un", "non", "pre", "sub", "anti", "super", "mega", "kjempe"}
+PROPER_LOWER_PENALTY = 3.0   # "sp" med små bokstaver er mye sjeldnere enn "Sp" (Senterpartiet)
+LOOKALIKE_MAX_LOGP = -8.5    # ord som bare mangler æ/ø/å ("pa") kan rettes selv om de er litt vanlige
+LOOKALIKE_RATIO = 4.0        # ... hvis alternativet er minst e^4 ~ 55x mer sannsynlig i sammenhengen
+
+
+def _only_lookalikes(a: str, b: str) -> bool:
+    return all(x == y or (x, y) in LOOKALIKE for x, y in zip(a, b))
+
+# Engelske sammentrekninger uten apostrof. Ingen av disse er vanlige ord, så de rettes alltid.
+CONTRACTIONS = {
+    "dont": "don't", "doesnt": "doesn't", "didnt": "didn't", "isnt": "isn't", "wasnt": "wasn't",
+    "arent": "aren't", "werent": "weren't", "couldnt": "couldn't", "wouldnt": "wouldn't",
+    "shouldnt": "shouldn't", "mustnt": "mustn't", "neednt": "needn't", "hasnt": "hasn't",
+    "havent": "haven't", "hadnt": "hadn't", "cant": "can't", "wont": "won't", "aint": "ain't",
+    "im": "I'm", "ive": "I've", "youre": "you're", "youve": "you've", "youll": "you'll", "youd": "you'd",
+    "theyre": "they're", "theyve": "they've", "theyll": "they'll", "theyd": "they'd", "weve": "we've",
+    "thats": "that's", "whats": "what's", "theres": "there's", "heres": "here's", "wheres": "where's",
+    "whos": "who's", "hows": "how's", "itll": "it'll", "thatll": "that'll", "shes": "she's",
+    "wouldve": "would've", "couldve": "could've", "shouldve": "should've", "mightve": "might've",
+    "mustve": "must've", "yall": "y'all",
+}
+# Også vanlige ord ("id", "lets", norsk "hes"): rettes bare når du tydelig skriver engelsk.
+CONTRACTIONS_EN = {"id": "I'd", "hes": "he's", "lets": "let's"}
+# Norske ord på én bokstav
+ONE_LETTER = {NB: {"i", "å", "e", "o"}, EN: {"a", "i"}}
+
+
+@dataclass
+class Correction:
+    original: str
+    corrected: str
+    reason: str = ""
+    score: float = 0.0
+    alternatives: list[tuple[str, float]] = field(default_factory=list)
+
+
+class Engine:
+    def __init__(self, lexicon: Lexicon, aggressiveness: float = 1.0, prefer: str = NB):
+        self.lex = lexicon
+        self.scale = max(0.3, min(2.0, aggressiveness))
+        self.ignore: set[str] = set()                # aldri rett disse (brukerord, lærte ord)
+        self.replacements: dict[str, str] = {}       # faste erstatninger
+        self.undo_counts: dict[str, int] = {}
+        self._lang_votes: deque[float] = deque(maxlen=8)
+        self._prior = 1.0 if prefer == NB else -1.0
+        self._cache: OrderedDict[str, tuple[tuple[str, float], ...]] = OrderedDict()
+        self._cache_lock = threading.Lock()
+
+    # ------------------------------------------------------------ språk
+    def p_nb(self) -> float:
+        x = self._prior + sum(self._lang_votes)
+        return 1.0 / (1.0 + math.exp(-x))
+
+    def observe(self, word: str) -> None:
+        """Kalles for hvert ferdig ord, så motoren vet om du skriver norsk eller engelsk."""
+        w = word.lower()
+        a, b = self.lex.logp(w, NB), self.lex.logp(w, EN)
+        if a <= FLOOR and b <= FLOOR:
+            return
+        self._lang_votes.append(max(-3.0, min(3.0, a - b)))
+
+    def reset_language(self) -> None:
+        self._lang_votes.clear()
+
+    def is_english(self) -> bool:
+        return self.p_nb() < 0.2
+
+    def logp(self, w: str, prev: str | None) -> float:
+        """log P(w | prev), blandet etter hvor sannsynlig det er at du skriver norsk/engelsk."""
+        p = self.p_nb()
+        a = self.lex.logp_given(w, prev, NB)
+        b = self.lex.logp_given(w, prev, EN)
+        m = max(a, b)
+        return m + math.log(p * math.exp(a - m) + (1 - p) * math.exp(b - m))
+
+    # ------------------------------------------------------------ kandidater
+    def candidates(self, w: str) -> tuple[tuple[str, float], ...]:
+        """Ord som ligger nær w (opptil to feil), med tastefeil-kostnad. Hurtigbufret."""
+        with self._cache_lock:
+            hit = self._cache.get(w)
+            if hit is not None:
+                self._cache.move_to_end(w)
+                return hit
+        lex = self.lex
+        found: set[str] = set()
+        e1 = edits1(w, True)
+        found.update(c for c in e1 if c in lex)
+        if len(w) <= 13:
+            for x in edits1(w, False) if len(w) > 3 else e1:
+                for y in edits1(x, False):
+                    if y in lex:
+                        found.add(y)
+        found.discard(w)
+        out = []
+        for c in found:
+            cost = typo_cost(w, c)
+            if cost <= 2.2:
+                out.append((c, cost))
+        res = tuple(out)
+        with self._cache_lock:
+            self._cache[w] = res
+            if len(self._cache) > 5000:
+                self._cache.popitem(last=False)
+        return res
+
+    def prefetch(self, w: str) -> None:
+        w = w.lower()
+        if 2 <= len(w) <= 30 and set(w) <= LETTERS:
+            self.candidates(w)
+
+    def _max_cost(self, n: int) -> float:
+        base = {2: 0.5, 3: 0.9, 4: 1.2}.get(n, 1.5 if n <= 6 else 1.9)
+        return base * self.scale
+
+    # ------------------------------------------------------------ hovedfunksjon
+    def correct(self, typed: str, prev: str | None = None, sentence_start: bool = False) -> Correction | None:
+        """typed: ordet slik det står. prev: forrige ord (små bokstaver), START etter punktum, None hvis ukjent."""
+        n = len(typed)
+        low = typed.lower()
+        if n == 0 or n > 30:
+            return None
+        if low in self.replacements:                                 # kan inneholde tall: "mvh2"
+            return Correction(typed, self.replacements[low], "fast erstatning")
+        if n == 1:
+            if low == "i" and typed == "i" and self.is_english():
+                return Correction(typed, "I", "engelsk I")
+            return None
+        if not set(low) <= LETTERS:
+            return None                                              # apostrof, tall osv.
+
+        # ---- store og små bokstaver
+        if typed.isupper():
+            return None                                              # IFC, NATO, BIM
+        case_fix = (bool(re.fullmatch(r"[A-ZÆØÅ]{2}[a-zæøå]{2,}", typed))   # "HAllo" -> "Hallo"
+                    and low in self.lex and low not in self.lex.proper)
+        if case_fix or typed == low.capitalize():
+            case = "title"
+        elif typed == low:
+            case = "lower"
+        else:
+            return None                                              # camelCase, iPhone
+
+        def finish(word: str, reason: str, score: float = 0.0, alts=None) -> Correction:
+            if case == "title" and word[:1].islower():
+                word = word[:1].upper() + word[1:]
+            return Correction(typed, word, reason, score, alts or [])
+
+        if low in self.ignore:
+            return finish(low, "store bokstaver") if case_fix else None
+        if low in CONTRACTIONS:
+            return finish(CONTRACTIONS[low], "sammentrekning")
+        if low in CONTRACTIONS_EN and self.is_english():
+            return finish(CONTRACTIONS_EN[low], "sammentrekning")
+
+        if case == "title" and not case_fix and not sentence_start:
+            # Stor forbokstav midt i setningen: trolig et navn. Bare åpenbare feil i kjente ord.
+            if low in self.lex:
+                return None
+            return None
+
+        if low in self.lex:
+            if case_fix:
+                return finish(low, "store bokstaver")
+            return self._real_word(typed, low, prev, finish)
+
+        return self._unknown_word(typed, low, prev, finish, strict=(case == "title"))
+
+    # ------------------------------------------------------------ gyldige ord som ikke står i ordlisten
+    def _best_logp(self, w: str) -> float:
+        return max(self.lex.logp(w, NB), self.lex.logp(w, EN))
+
+    def _known(self, w: str, min_logp: float = -15.0) -> bool:
+        return w in self.lex and self._best_logp(w) > min_logp
+
+    def _inflected(self, w: str) -> bool:
+        """Bøyd form av et kjent ord: "tendensiøst", "fiskeren", "captivates"."""
+        for suf in SUFFIXES:
+            if len(w) - len(suf) >= 4 and w.endswith(suf) and self._known(w[:-len(suf)], -13.0):
+                return True
+        return False
+
+    def plausible_new_word(self, w: str) -> bool:
+        """Sammensatt eller bøyd ord som er riktig skrevet selv om det ikke står i ordlisten.
+        Norsk har uendelig mange sammensetninger ("lærerstreik", "klatretrening")."""
+        if self._inflected(w):
+            return True
+        n = len(w)
+        for i in range(2, n - 3):
+            a, b = w[:i], w[i:]
+            if len(a) < 4 and a not in PREFIXES:
+                continue
+            if not (self._known(b, -13.0) or (len(b) >= 6 and self._inflected(b))):
+                continue
+            if a in PREFIXES or self._known(a, -13.0):
+                return True
+            if len(a) >= 5 and a[-1] in "se" and self._known(a[:-1], -13.0):   # binde-s / binde-e
+                return True
+        return False
+
+    # ------------------------------------------------------------ ord som ikke finnes
+    def _unknown_word(self, typed, low, prev, finish, strict: bool):
+        if len(low) >= 7:
+            # Ser det ut som et riktig sammensatt/bøyd ord, lar vi det være - med mindre det finnes
+            # et vanlig ord bare én billig tastefeil unna ("skufffet" -> "skuffet").
+            cheap = any(cost <= 0.5 and self._best_logp(c) > -12 for c, cost in self.candidates(low))
+            if not cheap and self.plausible_new_word(low):
+                return None
+        maxc = self._max_cost(len(low)) * (0.5 if strict else 1.0)
+        scored = []
+        for c, cost in self.candidates(low):
+            if cost > maxc:
+                continue
+            if strict and (c in self.lex.proper or self._best_logp(c) < -11):
+                continue                     # stor forbokstav først i setningen: kan være et navn
+            s = K * cost - self.logp(c, prev)
+            scored.append((s, c))
+        scored.sort()
+
+        best = scored[0] if scored else None
+        split = self._split(low, prev) if len(low) >= 5 else None
+        if split and (best is None or split[0] < best[0]):
+            return finish(split[1], "manglende mellomrom", split[0])
+        if best is None:
+            return None
+        word = best[1]
+        if word in CONTRACTIONS:
+            word = CONTRACTIONS[word]
+        return finish(word, "ukjent ord", best[0], [(c, s) for s, c in scored[:4]])
+
+    def _split(self, low, prev):
+        best = None
+        for i in range(1, len(low)):
+            a, b = low[:i], low[i:]
+            if len(a) == 1 and a not in ONE_LETTER[NB] | ONE_LETTER[EN]:
+                continue
+            if len(b) < 2 or a not in self.lex or b not in self.lex:
+                continue
+            la, lb = self.logp(a, prev), self.logp(b, a)
+            if la < -12 or self.logp(b, None) < -12:
+                continue
+            # Bare når ett av ordene er et svært vanlig småord ("jeg", "det", "the"). Ellers er det
+            # trolig et riktig sammensatt ord, og å dele det ville vært særskriving.
+            if max(self._best_logp(a), self._best_logp(b)) < SPLIT_COMMON_LOGP:
+                continue
+            s = K * SPLIT_COST - la - lb
+            if best is None or s < best[0]:
+                best = (s, f"{a} {b}")
+        return best
+
+    # ------------------------------------------------------------ ord som finnes, men trolig er feil
+    def _real_word(self, typed, low, prev, finish):
+        # Ordet vurderes i sitt beste språk: et engelsk ord midt i norsk tekst er ikke en skrivefeil.
+        here = max(self.lex.logp_given(low, prev, NB), self.lex.logp_given(low, prev, EN))
+        uni = self._best_logp(low)
+        if low in self.lex.proper and typed == low:
+            # Ord som nesten bare skrives med stor forbokstav (Sp, NRK, Ap) er sjeldne med små bokstaver
+            here -= PROPER_LOWER_PENALTY
+            uni -= PROPER_LOWER_PENALTY
+        penalty = REAL_WORD_PENALTY / self.scale
+        best = None
+        for c, cost in self.candidates(low):
+            if len(c) < 2 or cost > REAL_WORD_MAX_COST:
+                continue
+            gain_lp = self.logp(c, prev) - here
+            if uni <= COMMON_WORD_LOGP:
+                gain = gain_lp - K * cost - penalty
+            elif uni <= LOOKALIKE_MAX_LOGP and len(c) == len(low) and _only_lookalikes(low, c):
+                gain = gain_lp - LOOKALIKE_RATIO / self.scale       # "pa" -> "på", "na" -> "nå"
+            else:
+                continue
+            if gain > 0 and (best is None or gain > best[0]):
+                best = (gain, c)
+        if best is None:
+            return None
+        return finish(best[1], "sjeldent ord, mye mer sannsynlig alternativ", -best[0])
+
+    # ------------------------------------------------------------ læring
+    def note_undo(self, word: str) -> bool:
+        """Brukeren angret en rettelse. True = ordet bør lagres permanent."""
+        w = word.lower()
+        self.ignore.add(w)
+        self.undo_counts[w] = self.undo_counts.get(w, 0) + 1
+        return self.undo_counts[w] >= 2
+
+
+def load_word_file(path) -> set[str]:
+    out = set()
+    try:
+        for line in open(path, encoding="utf-8-sig"):
+            line = line.strip().lower()
+            if line and not line.startswith("#"):
+                out.add(line)
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def load_replacements(path) -> dict[str, str]:
+    out = {}
+    try:
+        for line in open(path, encoding="utf-8-sig"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                a, b = line.split("=", 1)
+                out[a.strip().lower()] = b.strip()
+    except FileNotFoundError:
+        pass
+    return out
+
+
+__all__ = ["Engine", "Correction", "START", "load_word_file", "load_replacements"]

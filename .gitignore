@@ -6,6 +6,7 @@ venv/
 
 # Arkiver og lokale kopier
 *.zip
+*.tar.gz
 
 # Personlige/lokale filer appen lager
 learned_words.txt

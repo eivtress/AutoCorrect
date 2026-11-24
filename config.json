@@ -1,9 +1,10 @@
 {
   "aggressiveness": 1.0,
-  "correct_on_punctuation": true,
+  "prefer_language": "nb",
   "toggle_key_vk": 19,
   "beep_on_toggle": true,
   "start_enabled": true,
+  "show_corrections": true,
   "log_file": null,
-  "debug": false
+  "extra_blocked_processes": []
 }

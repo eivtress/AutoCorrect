@@ -1,0 +1,380 @@
+"""
+win32.py - alt som snakker direkte med Windows (ctypes, ingen pip-pakker).
+  - global tastatur- og musehook (WH_KEYBOARD_LL / WH_MOUSE_LL)
+  - oversetting fra tast til tegn etter ditt tastaturoppsett
+  - SendInput for rettelser og avspilling
+  - info om forgrunnsvinduet (program, administrator, passordfelt)
+  - vakthund som installerer hooken på nytt hvis Windows har fjernet den
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import os
+import threading
+import time
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+WH_KEYBOARD_LL, WH_MOUSE_LL = 13, 14
+WM_KEYDOWN, WM_SYSKEYDOWN = 0x100, 0x104
+WM_MOUSE_DOWN = {0x201, 0x204, 0x207, 0x20B}
+WM_QUIT, WM_APP = 0x12, 0x8000
+WM_REINSTALL = WM_APP + 1
+LLKHF_EXTENDED, LLKHF_INJECTED = 0x01, 0x10
+INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x1, 0x2, 0x4
+VK_BACK, VK_SHIFT, VK_CAPITAL, VK_PACKET = 0x08, 0x10, 0x14, 0xE7
+CMD_KEYS = (0x11, 0x12, 0x5B, 0x5C)          # Ctrl, Alt, venstre/høyre Windows
+
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("vkCode", wt.DWORD), ("scanCode", wt.DWORD), ("flags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND),
+                ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND), ("hwndMoveSize", wt.HWND),
+                ("hwndCaret", wt.HWND), ("rcCaret", wt.RECT)]
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+
+LRESULT = ctypes.c_ssize_t
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+CTRLHANDLER = ctypes.WINFUNCTYPE(wt.BOOL, wt.DWORD)
+
+user32.SetWindowsHookExW.argtypes = (ctypes.c_int, HOOKPROC, wt.HINSTANCE, wt.DWORD)
+user32.SetWindowsHookExW.restype = wt.HHOOK
+user32.UnhookWindowsHookEx.argtypes = (wt.HHOOK,)
+user32.CallNextHookEx.argtypes = (wt.HHOOK, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+user32.CallNextHookEx.restype = LRESULT
+user32.GetMessageW.argtypes = (ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT)
+user32.GetForegroundWindow.restype = wt.HWND
+user32.GetWindowThreadProcessId.argtypes = (wt.HWND, ctypes.POINTER(wt.DWORD))
+user32.GetWindowThreadProcessId.restype = wt.DWORD
+user32.GetKeyboardLayout.argtypes = (wt.DWORD,)
+user32.GetKeyboardLayout.restype = wt.HKL
+user32.ToUnicodeEx.argtypes = (wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_ubyte), wt.LPWSTR, ctypes.c_int, wt.UINT, wt.HKL)
+user32.ToUnicodeEx.restype = ctypes.c_int
+user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetKeyState.argtypes = (ctypes.c_int,)
+user32.GetKeyState.restype = ctypes.c_short
+user32.SendInput.argtypes = (wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+user32.SendInput.restype = wt.UINT
+user32.GetGUIThreadInfo.argtypes = (wt.DWORD, ctypes.POINTER(GUITHREADINFO))
+user32.GetGUIThreadInfo.restype = wt.BOOL
+user32.GetWindowLongW.argtypes = (wt.HWND, ctypes.c_int)
+user32.GetWindowLongW.restype = ctypes.c_long
+user32.GetClassNameW.argtypes = (wt.HWND, wt.LPWSTR, ctypes.c_int)
+user32.PostThreadMessageW.argtypes = (wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM)
+user32.GetLastInputInfo.argtypes = (ctypes.POINTER(LASTINPUTINFO),)
+user32.GetLastInputInfo.restype = wt.BOOL
+kernel32.GetModuleHandleW.argtypes = (wt.LPCWSTR,)
+kernel32.GetModuleHandleW.restype = wt.HMODULE
+kernel32.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+kernel32.OpenProcess.restype = wt.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = (wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD))
+kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
+kernel32.CloseHandle.argtypes = (wt.HANDLE,)
+kernel32.GetCurrentThreadId.restype = wt.DWORD
+kernel32.GetTickCount.restype = wt.DWORD
+kernel32.SetConsoleCtrlHandler.argtypes = (CTRLHANDLER, wt.BOOL)
+kernel32.CreateMutexW.argtypes = (wt.LPVOID, wt.BOOL, wt.LPCWSTR)
+kernel32.CreateMutexW.restype = wt.HANDLE
+advapi32.OpenProcessToken.argtypes = (wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE))
+advapi32.OpenProcessToken.restype = wt.BOOL
+advapi32.GetTokenInformation.argtypes = (wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD, ctypes.POINTER(wt.DWORD))
+advapi32.GetTokenInformation.restype = wt.BOOL
+
+
+# ---------------------------------------------------------------------------- SendInput
+def _ki(vk: int, scan: int, flags: int, extra: int) -> INPUT:
+    i = INPUT()
+    i.type = INPUT_KEYBOARD
+    i.ki = KEYBDINPUT(vk, scan, flags, 0, extra)
+    return i
+
+
+def _send(events: list[INPUT]) -> bool:
+    if not events:
+        return True
+    arr = (INPUT * len(events))(*events)
+    return user32.SendInput(len(events), arr, ctypes.sizeof(INPUT)) == len(events)
+
+
+def send_text(backspaces: int, text: str, extra_for) -> bool:
+    """Backspace x n + tekst i ÉN SendInput. Windows blander aldri andre tastetrykk inn i en slik serie."""
+    units = []
+    data = text.encode("utf-16-le")
+    for k in range(0, len(data), 2):
+        units.append(data[k] | (data[k + 1] << 8))
+    n = 2 * backspaces + 2 * len(units)
+    ev, i = [], 0
+    for _ in range(backspaces):
+        ev.append(_ki(VK_BACK, 0x0E, 0, extra_for(i, n))); i += 1
+        ev.append(_ki(VK_BACK, 0x0E, KEYEVENTF_KEYUP, extra_for(i, n))); i += 1
+    for u in units:
+        ev.append(_ki(0, u, KEYEVENTF_UNICODE, extra_for(i, n))); i += 1
+        ev.append(_ki(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, extra_for(i, n))); i += 1
+    return _send(ev)
+
+
+def send_keys(events, extra_for) -> bool:
+    """Spiller av tastetrykk vi holdt igjen noen millisekunder."""
+    n = len(events)
+    out = []
+    for i, e in enumerate(events):
+        if e.vk == VK_PACKET:
+            f = KEYEVENTF_UNICODE | (0 if e.down else KEYEVENTF_KEYUP)
+            out.append(_ki(0, e.scan, f, extra_for(i, n)))
+        else:
+            f = (KEYEVENTF_EXTENDEDKEY if e.flags & LLKHF_EXTENDED else 0) | (0 if e.down else KEYEVENTF_KEYUP)
+            out.append(_ki(e.vk, e.scan, f, extra_for(i, n)))
+    return _send(out)
+
+
+# ---------------------------------------------------------------------------- tastatur
+def caps_lock_on() -> bool:
+    return bool(user32.GetKeyState(VK_CAPITAL) & 1)
+
+
+def modifiers_down() -> tuple[bool, bool]:
+    shift = bool(user32.GetAsyncKeyState(VK_SHIFT) & 0x8000)
+    cmd = any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in CMD_KEYS)
+    return shift, cmd
+
+
+_state = (ctypes.c_ubyte * 256)()
+_buf = ctypes.create_unicode_buffer(8)
+
+
+def translate(vk: int, scan: int, shift: bool, caps: bool) -> str | None:
+    """Hvilket tegn gir denne tasten i forgrunnsvinduets tastaturoppsett?"""
+    if vk == VK_PACKET:                       # unicode sendt av et annet program (skjermtastatur, emoji)
+        ch = chr(scan) if scan else ""
+        return ch if len(ch) == 1 and ch.isprintable() else None
+    hwnd = user32.GetForegroundWindow()
+    hkl = user32.GetKeyboardLayout(user32.GetWindowThreadProcessId(hwnd, None))
+    _state[VK_SHIFT] = 0x80 if shift else 0
+    _state[VK_CAPITAL] = 1 if caps else 0
+    n = user32.ToUnicodeEx(vk, scan, _state, _buf, 8, 0x4, hkl)   # 0x4: ikke rør dødtast-tilstanden
+    if n == 1:
+        ch = _buf.value[:1]
+        if ch.isprintable():
+            return ch
+    return None
+
+
+# ---------------------------------------------------------------------------- vindu / prosess
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x8
+TOKEN_ELEVATION = 20
+
+
+def _pid_of(hwnd) -> int:
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def process_info(hwnd) -> tuple[str, bool]:
+    """(exe-navn, kjører som administrator). Kan vi ikke lese prosessen, regnes den som administrator."""
+    pid = _pid_of(hwnd)
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return "", True
+    try:
+        exe = ""
+        buf = ctypes.create_unicode_buffer(520)
+        size = wt.DWORD(520)
+        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            exe = os.path.basename(buf.value).lower()
+        elevated = False
+        tok = wt.HANDLE()
+        if advapi32.OpenProcessToken(h, TOKEN_QUERY, ctypes.byref(tok)):
+            try:
+                val, ret = wt.DWORD(), wt.DWORD()
+                if advapi32.GetTokenInformation(tok, TOKEN_ELEVATION, ctypes.byref(val), 4, ctypes.byref(ret)):
+                    elevated = bool(val.value)
+            finally:
+                kernel32.CloseHandle(tok)
+        else:
+            elevated = True
+        return exe, elevated
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def focus_is_password_field() -> bool:
+    """Klassiske Win32-passordfelt (ES_PASSWORD). Nettlesere oppgir ikke dette."""
+    try:
+        hwnd = user32.GetForegroundWindow()
+        info = GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(GUITHREADINFO)
+        if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(hwnd, None), ctypes.byref(info)) and info.hwndFocus:
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(info.hwndFocus, cls, 64)
+            if "edit" in cls.value.lower():
+                return bool(user32.GetWindowLongW(info.hwndFocus, -16) & 0x20)
+    except Exception:
+        pass
+    return False
+
+
+class WindowWatcher:
+    """Husker om forgrunnsvinduet skal ignoreres. Slår bare opp prosessen når vinduet byttes."""
+
+    def __init__(self, blocked_exes, we_are_admin: bool, log=None):
+        self.blocked = {e.lower() for e in blocked_exes}
+        self.admin = we_are_admin
+        self.log = log or (lambda m: None)
+        self._hwnd = None
+        self._result = (None, False)
+
+    def __call__(self):
+        hwnd = user32.GetForegroundWindow()
+        if hwnd != self._hwnd:
+            self._hwnd = hwnd
+            exe, elevated = process_info(hwnd)
+            blocked = exe in self.blocked or (elevated and not self.admin)
+            self._result = (hwnd, blocked)
+        return self._result
+
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def already_running(name: str = "Local\\AutoKorrekturV3") -> bool:
+    kernel32.CreateMutexW(None, False, name)
+    return ctypes.get_last_error() == 183           # ERROR_ALREADY_EXISTS
+
+
+def ms_since_last_input() -> int:
+    lii = LASTINPUTINFO()
+    lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    if not user32.GetLastInputInfo(ctypes.byref(lii)):
+        return 1 << 30
+    return (kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF
+
+
+# ---------------------------------------------------------------------------- hooken
+class HookLoop:
+    def __init__(self, router, log=None):
+        self.router = router
+        self.log = log or (lambda m: None)
+        self._kb = self._mouse = None
+        self._kb_proc = HOOKPROC(self._keyboard)          # må holdes i live så lenge hooken finnes
+        self._mouse_proc = HOOKPROC(self._mouse_fn)
+        self._ctrl = CTRLHANDLER(self._on_ctrl)
+        self.thread_id = 0
+        self.reinstalls = 0
+
+    def _keyboard(self, nCode, wParam, lParam):
+        if nCode == 0:
+            try:
+                kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                from .router import KeyEvent
+                ev = KeyEvent(kb.vkCode, kb.scanCode, kb.flags, wParam in (WM_KEYDOWN, WM_SYSKEYDOWN))
+                if self.router.on_key(ev, bool(kb.flags & LLKHF_INJECTED), kb.dwExtraInfo or 0):
+                    return 1
+            except Exception as e:                        # en feil her skal aldri låse tastaturet
+                self.log(f"feil i hook: {e!r}")
+        return user32.CallNextHookEx(None, nCode, wParam, lParam)
+
+    def _mouse_fn(self, nCode, wParam, lParam):
+        if nCode == 0:
+            try:
+                if wParam in WM_MOUSE_DOWN:
+                    self.router.on_mouse_click()
+                else:
+                    self.router.last_event = time.monotonic()
+            except Exception:
+                pass
+        return user32.CallNextHookEx(None, nCode, wParam, lParam)
+
+    def _on_ctrl(self, _event):                           # Ctrl+C / lukk konsollvinduet
+        user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)
+        return True
+
+    def _install(self) -> None:
+        self._uninstall()
+        mod = kernel32.GetModuleHandleW(None)
+        self._kb = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kb_proc, mod, 0)
+        if not self._kb:
+            raise OSError(f"Kunne ikke installere tastaturhook (feilkode {ctypes.get_last_error()})")
+        self._mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, self._mouse_proc, mod, 0)
+        self.router.last_event = time.monotonic()
+
+    def _uninstall(self) -> None:
+        if self._kb:
+            user32.UnhookWindowsHookEx(self._kb)
+        if self._mouse:
+            user32.UnhookWindowsHookEx(self._mouse)
+        self._kb = self._mouse = None
+
+    def _watchdog(self, watcher: WindowWatcher) -> None:
+        """Windows fjerner en hook uten varsel hvis den har svart for tregt noen ganger.
+        Ser vi tastatur/mus-aktivitet som hooken ikke har fått med seg, installerer vi den på nytt."""
+        last_try = 0.0
+        while True:
+            time.sleep(1.0)
+            try:
+                idle_ms = ms_since_last_input()
+                silent = time.monotonic() - self.router.last_event
+                if idle_ms < 700 and silent > 2.5 and time.monotonic() - last_try > 10:
+                    _, blocked = watcher()
+                    if blocked and not watcher.admin:
+                        continue                          # administratorvindu: hooken får ikke se noe der
+                    last_try = time.monotonic()
+                    user32.PostThreadMessageW(self.thread_id, WM_REINSTALL, 0, 0)
+            except Exception:
+                pass
+
+    def run(self, watcher: WindowWatcher) -> None:
+        self.thread_id = kernel32.GetCurrentThreadId()
+        kernel32.SetConsoleCtrlHandler(self._ctrl, True)
+        self._install()
+        threading.Thread(target=self._watchdog, args=(watcher,), daemon=True, name="watchdog").start()
+        msg = wt.MSG()
+        try:
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_REINSTALL:
+                    self.reinstalls += 1
+                    self.log("hooken var borte; installerer den på nytt")
+                    self._install()
+        finally:
+            self._uninstall()
