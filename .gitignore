@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Arkiver og lokale kopier
+*.zip
+
+# Personlige/lokale filer appen lager
+learned_words.txt
+*.log
+
+# Testfiler
+test1.txt

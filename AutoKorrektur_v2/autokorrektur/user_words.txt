@@ -1,0 +1,4 @@
+# Ord som ALDRI skal rettes (ett per linje). Legg inn fagord, forkortelser, navn og slang.
+# Eksempel:
+# bim
+# ifc
