@@ -27,6 +27,7 @@ LLKHF_EXTENDED, LLKHF_INJECTED = 0x01, 0x10
 INPUT_KEYBOARD = 1
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x1, 0x2, 0x4
 VK_BACK, VK_SHIFT, VK_CAPITAL, VK_PACKET = 0x08, 0x10, 0x14, 0xE7
+VK_LSHIFT, VK_RSHIFT = 0xA0, 0xA1
 CMD_KEYS = (0x11, 0x12, 0x5B, 0x5C)          # Ctrl, Alt, venstre/høyre Windows
 
 
@@ -89,6 +90,10 @@ user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetKeyState.argtypes = (ctypes.c_int,)
 user32.GetKeyState.restype = ctypes.c_short
+user32.VkKeyScanExW.argtypes = (wt.WCHAR, wt.HKL)
+user32.VkKeyScanExW.restype = ctypes.c_short
+user32.MapVirtualKeyExW.argtypes = (wt.UINT, wt.UINT, wt.HKL)
+user32.MapVirtualKeyExW.restype = wt.UINT
 user32.SendInput.argtypes = (wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 user32.SendInput.restype = wt.UINT
 user32.GetGUIThreadInfo.argtypes = (wt.DWORD, ctypes.POINTER(GUITHREADINFO))
@@ -132,35 +137,93 @@ def _send(events: list[INPUT]) -> bool:
     return user32.SendInput(len(events), arr, ctypes.sizeof(INPUT)) == len(events)
 
 
-def send_text(backspaces: int, text: str, extra_for) -> bool:
-    """Backspace x n + tekst i ÉN SendInput. Windows blander aldri andre tastetrykk inn i en slik serie."""
-    units = []
-    data = text.encode("utf-16-le")
-    for k in range(0, len(data), 2):
-        units.append(data[k] | (data[k + 1] << 8))
-    n = 2 * backspaces + 2 * len(units)
-    ev, i = [], 0
+def _plan_text(backspaces: int, text: str) -> list:
+    """Gjør teksten om til vanlige tastetrykk (som om du skrev selv), etter forgrunnsvinduets
+    tastaturoppsett. Bare tegn som ikke finnes på tastaturet uten AltGr sendes som unicode.
+
+    Hvorfor ikke bare unicode (KEYEVENTF_UNICODE)? Notisblokk i Windows 11 og andre nye apper
+    leser tegnet fra den SISTE unicode-hendelsen når flere kommer raskt etter hverandre, så
+    "jeg " ble til fire mellomrom."""
+    hwnd = user32.GetForegroundWindow()
+    hkl = user32.GetKeyboardLayout(user32.GetWindowThreadProcessId(hwnd, None))
+    caps = caps_lock_on()
+    held_shifts = [vk for vk in (VK_LSHIFT, VK_RSHIFT) if user32.GetAsyncKeyState(vk) & 0x8000]
+    plan: list = []                                  # (vk, scan, flags) eller ("U", tegn)
+
+    def key(vk, up=False, ext=False):
+        scan = user32.MapVirtualKeyExW(vk, 0, hkl) & 0xFF
+        plan.append((vk, scan, (KEYEVENTF_KEYUP if up else 0) | (KEYEVENTF_EXTENDEDKEY if ext else 0)))
+
+    for vk in held_shifts:                           # du holder Shift: slipp den mens vi skriver
+        key(vk, up=True, ext=vk == VK_RSHIFT)
     for _ in range(backspaces):
-        ev.append(_ki(VK_BACK, 0x0E, 0, extra_for(i, n))); i += 1
-        ev.append(_ki(VK_BACK, 0x0E, KEYEVENTF_KEYUP, extra_for(i, n))); i += 1
-    for u in units:
-        ev.append(_ki(0, u, KEYEVENTF_UNICODE, extra_for(i, n))); i += 1
-        ev.append(_ki(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, extra_for(i, n))); i += 1
-    return _send(ev)
+        key(VK_BACK); key(VK_BACK, up=True)
+    for ch in text:
+        r = user32.VkKeyScanExW(ch, hkl) if len(ch.encode("utf-16-le")) == 2 else -1
+        if r == -1 or (r >> 8) & 0x06 or (r & 0xFF) in (0xFF, 0):
+            plan.append(("U", ch))                   # finnes ikke direkte på tastaturet (AltGr, emoji ...)
+            continue
+        vk, shift = r & 0xFF, bool((r >> 8) & 1)
+        if caps and ch.isalpha():
+            shift = not shift
+        if shift:
+            key(VK_LSHIFT)
+        key(vk); key(vk, up=True)
+        if shift:
+            key(VK_LSHIFT, up=True)
+    for vk in held_shifts:                           # og trykk den ned igjen
+        key(vk, ext=vk == VK_RSHIFT)
+    return plan
+
+
+def send_text(backspaces: int, text: str, extra_for) -> bool:
+    """Backspace x n + tekst. Vanlige taster sendes i én SendInput (Windows blander ikke andre
+    tastetrykk inn i en slik serie). Unicode-tegn sendes ett og ett med en liten pause."""
+    plan = _plan_text(backspaces, text)
+    n = sum(2 if p[0] == "U" else 1 for p in plan)
+    chunks: list[list[INPUT]] = [[]]
+    i = 0
+    for p in plan:
+        if p[0] == "U":
+            if chunks[-1]:
+                chunks.append([])
+            for up in (0, KEYEVENTF_KEYUP):
+                chunks[-1].append(_ki(0, ord(p[1]), KEYEVENTF_UNICODE | up, extra_for(i, n))); i += 1
+            chunks.append([])
+        else:
+            vk, scan, flags = p
+            chunks[-1].append(_ki(vk, scan, flags, extra_for(i, n))); i += 1
+    ok = True
+    first = True
+    for c in chunks:
+        if not c:
+            continue
+        if not first:
+            time.sleep(0.02)
+        first = False
+        ok = _send(c) and ok
+    return ok
 
 
 def send_keys(events, extra_for) -> bool:
     """Spiller av tastetrykk vi holdt igjen noen millisekunder."""
     n = len(events)
-    out = []
+    chunks: list[list[INPUT]] = [[]]
     for i, e in enumerate(events):
         if e.vk == VK_PACKET:
+            if e.down and chunks[-1]:
+                chunks.append([])                    # unicode: én om gangen (se _plan_text)
             f = KEYEVENTF_UNICODE | (0 if e.down else KEYEVENTF_KEYUP)
-            out.append(_ki(0, e.scan, f, extra_for(i, n)))
+            chunks[-1].append(_ki(0, e.scan, f, extra_for(i, n)))
         else:
             f = (KEYEVENTF_EXTENDEDKEY if e.flags & LLKHF_EXTENDED else 0) | (0 if e.down else KEYEVENTF_KEYUP)
-            out.append(_ki(e.vk, e.scan, f, extra_for(i, n)))
-    return _send(out)
+            chunks[-1].append(_ki(e.vk, e.scan, f, extra_for(i, n)))
+    ok = True
+    for k, c in enumerate(c for c in chunks if c):
+        if k:
+            time.sleep(0.02)
+        ok = _send(c) and ok
+    return ok
 
 
 # ---------------------------------------------------------------------------- tastatur
