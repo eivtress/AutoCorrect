@@ -180,6 +180,11 @@ class Worker:
             try:
                 if job is not None:
                     res = self.engine.correct(job.word, job.prev, job.sentence_start)
+                    if job.pair_word:              # mellomrom på feil sted? ("com eto" -> "come to")
+                        pair = self.engine.correct_pair(job.pair_word, job.word, job.pair_prev,
+                                                        job.pair_sentence_start)
+                        if pair is not None:
+                            res = pair
                     self.tracker.apply_fix(job, res)
                 elif pre:
                     self.engine.prefetch(pre)

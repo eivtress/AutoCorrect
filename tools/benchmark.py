@@ -122,6 +122,44 @@ def run(eng: Engine, sents, rng, label: str):
         print(f"    skrev {t!r:16} mente {w!r}")
 
 
+def run_pairs(eng: Engine, sents, rng, label: str):
+    """Mellomrom på feil sted: falske rettelser på riktige ordpar, og hvor ofte et flyttet mellomrom fikses."""
+    fp = pairs = ok = tried = 0
+    fp_ex, miss_ex = [], []
+    for toks in sents:
+        eng.reset_language()
+        ctx = START
+        for i in range(1, len(toks)):
+            a, b = toks[i - 1], toks[i]
+            if a.isalpha() and b.isalpha() and b.islower() and (a.islower() or i == 1):
+                pairs += 1
+                r = eng.correct_pair(a, b, ctx, sentence_start=i == 1)
+                if r is not None:
+                    fp += 1
+                    if len(fp_ex) < 15:
+                        fp_ex.append((a, b, r.corrected))
+                if a.islower() and len(a) + len(b) >= 4 and rng.random() < 0.3:
+                    s = a + b
+                    k = len(a) + rng.choice([-1, 1])
+                    if 1 <= k < len(s):
+                        tried += 1
+                        r = eng.correct_pair(s[:k], s[k:], ctx)
+                        if r is not None and r.corrected == f"{a} {b}":
+                            ok += 1
+                        elif len(miss_ex) < 10:
+                            miss_ex.append((s[:k], s[k:], r.corrected if r else None))
+            if toks[i - 1].isalpha():
+                eng.observe(toks[i - 1])
+            ctx = toks[i - 1].lower() if toks[i - 1].isalpha() else (START if toks[i - 1] in ".!?" else None)
+    print(f"\n=== {label}: mellomrom på feil sted ===")
+    print(f"Falske rettelser: {fp} av {pairs} riktige ordpar ({fp / max(pairs, 1):.3%})")
+    for a, b, c in fp_ex:
+        print(f"    {a} {b} -> {c}")
+    print(f"Flyttet mellomrom rettet riktig: {ok} av {tried} ({ok / max(tried, 1):.1%})")
+    for a, b, c in miss_ex:
+        print(f"    {a} {b} -> {c}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nb", type=Path)
@@ -134,7 +172,9 @@ def main():
     for path, lang in ((a.nb, "nb"), (a.en, "en")):
         if path:
             eng = Engine(lex, a.aggr, prefer=lang)
-            run(eng, sentences(path, a.n), random.Random(1), lang)
+            sents = sentences(path, a.n)
+            run(eng, sents, random.Random(1), lang)
+            run_pairs(eng, sents, random.Random(2), lang)
 
 
 if __name__ == "__main__":

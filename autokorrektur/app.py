@@ -60,14 +60,22 @@ def build_engine(cfg) -> Engine:
 
 def try_text(text: str) -> None:
     eng = build_engine(load_config())
-    out, prev = [], START
+    out: list[str] = []
+    ctx: list = [START]                  # kontekst foran hvert ord i out
     for w in text.split():
+        prev = START if not out or out[-1][-1:] in ".!?" else out[-1].lower().strip(".,!?;:")
         r = eng.correct(w, prev, sentence_start=prev == START)
+        if out and out[-1].isalpha():
+            pair = eng.correct_pair(out[-1], w, ctx[-1], sentence_start=ctx[-1] == START)
+            if pair:
+                out.pop(); ctx.pop()
+                r, prev = pair, ctx[-1] if ctx else START
         fixed = r.corrected if r else w
-        out.append(fixed)
-        last = fixed.split()[-1]
-        eng.observe(last)
-        prev = START if last[-1:] in ".!?" else last.lower().strip(".,!?;:")
+        for part in fixed.split():
+            ctx.append(prev)
+            out.append(part)
+            eng.observe(part)
+            prev = part.lower()
     print(" ".join(out))
 
 

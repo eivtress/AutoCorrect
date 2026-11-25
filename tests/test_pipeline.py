@@ -71,6 +71,18 @@ class Pipeline(unittest.TestCase):
         sim.settle()
         self.assertEqual(sim.field.text, "hei jge ")
 
+    def test_misplaced_space_fixes_both_words(self):
+        sim = self.run_sim("I've com eto the cocluision ")
+        self.assertEqual(sim.field.text, "I've come to the conclusion ")
+
+    def test_misplaced_space_norwegian_and_undo(self):
+        sim = self.run_sim("jeg ha rdet bra ")
+        self.assertEqual(sim.field.text, "jeg har det bra ")
+        sim = self.run_sim("jeg ha rdet ")
+        sim.type("\b")
+        sim.settle()
+        self.assertEqual(sim.field.text, "jeg ha rdet")
+
     def test_replacement_with_digit(self):
         sim = SimWindows()
         sim.engine.replacements["mvh2"] = "Med vennlig hilsen"

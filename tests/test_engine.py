@@ -63,6 +63,21 @@ class EngineTests(unittest.TestCase):
         self.check("thats what youre saying", "that's what you're saying")
         self.check("i think teh problem is here", "i think the problem is here")
 
+    def test_two_errors_in_long_word(self):
+        r = self.eng.correct("cocluision", "the")
+        self.assertEqual(r.corrected, "conclusion")
+
+    def test_misplaced_space(self):
+        e = self.eng
+        e.reset_language()
+        self.assertEqual(e.correct_pair("com", "eto", "i've").corrected, "come to")
+        e.reset_language()
+        self.assertEqual(e.correct_pair("de", "tvar", START, True).corrected, "det var")
+        self.assertEqual(e.correct_pair("conclusio", "n", "the").corrected, "conclusion")
+        for p, w, c in [("kan", "skje", "det"), ("går", "det", "hvordan"), ("in", "to", "go"),
+                        ("a", "lot", "is"), ("for", "bi", "gikk"), ("kom", "mer", "han")]:
+            self.assertIsNone(e.correct_pair(p, w, c), (p, w))
+
     def test_typo_cost_keyboard(self):
         self.assertLess(typo_cost("sp", "så"), 0.5)          # p og å er naboer
         self.assertLess(typo_cost("ikek", "ikke"), 0.5)      # ombytte

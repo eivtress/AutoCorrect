@@ -31,6 +31,9 @@ class FixJob:
     word: str
     prev: str | None        # forrige ord (små bokstaver), START, eller None hvis ukjent
     sentence_start: bool
+    pair_word: str | None = None       # forrige ord slik det står (for "com eto" -> "come to")
+    pair_prev: str | None = None       # ordet før det igjen
+    pair_sentence_start: bool = False
 
 
 @dataclass
@@ -145,7 +148,16 @@ class Tracker:
         if t[end:].count(".") > 1:
             return None                  # "osv..." og lignende
         prev, sentence_start = self._context(start)
-        return FixJob(self.epoch, self.base + start, word, prev, sentence_start)
+        job = FixJob(self.epoch, self.base + start, word, prev, sentence_start)
+        # Forrige ord, hvis det står rett foran med ett mellomrom og ingen tegnsetting
+        if start >= 2 and t[start - 1] == " " and t[start - 2].isalpha():
+            ps = start - 1
+            while ps > 0 and t[ps - 1].isalpha():
+                ps -= 1
+            if (ps > 0 and (t[ps - 1].isspace() or t[ps - 1] in OPENERS)) or (ps == 0 and self.known_start):
+                job.pair_word = t[ps:start - 1]
+                job.pair_prev, job.pair_sentence_start = self._context(ps)
+        return job
 
     def _context(self, start: int) -> tuple[str | None, bool]:
         t = self.text
@@ -159,15 +171,15 @@ class Tracker:
             return START, True
         if c.isalpha():
             j = i
-            while j > 0 and t[j - 1].isalpha():
+            while j > 0 and (t[j - 1].isalpha() or (t[j - 1] in "'’" and j > 1 and t[j - 2].isalpha())):
                 j -= 1
-            return t[j:i].lower(), False
+            return t[j:i].lower().replace("’", "'"), False
         return None, False
 
     # ------------------------------------------------------------ kalles av motortråden når svaret er klart
     def apply_fix(self, job: FixJob, res) -> None:
         with self.lock:
-            if res is None or res.corrected == job.word:
+            if res is None or res.corrected == res.original:
                 self.engine.observe(job.word)
                 return
             if job.epoch != self.epoch:
@@ -176,11 +188,13 @@ class Tracker:
 
     def _make_fix(self, job: FixJob, res):
         """Kalles med lock holdt i det øyeblikket rettelsen sendes. Returnerer (backspaces, tekst) eller None."""
-        rel = job.start - self.base
+        start = job.start - res.back           # res.back > 0: rettelsen omfatter også forrige ord
+        original = res.original
+        rel = start - self.base
         if (not self.enabled or job.epoch != self.epoch or rel < 0
-                or not self.text.startswith(job.word, rel)):
+                or not self.text.startswith(original, rel)):
             return None                   # teksten er endret siden; la det være
-        after = self.text[rel + len(job.word):]
+        after = self.text[rel + len(original):]
         if not after or after[0].isalpha():
             return None                   # du skrev videre på ordet
         if len(after) > MAX_LATE:
@@ -191,12 +205,12 @@ class Tracker:
         new_tail = res.corrected + after
         self.text = self.text[:rel] + new_tail
         # Angre gjelder bare hvis ingenting er skrevet etter mellomrommet
-        self.last_fix = (LastFix(job.start, job.word, res.corrected, self.text)
+        self.last_fix = (LastFix(start, original, res.corrected, self.text)
                          if self._only_punct_space(after) else None)
         self.corrections += 1
         for w in res.corrected.split():
             self.engine.observe(w)
-        self.log(f"{job.word} → {res.corrected}")
+        self.log(f"{original} → {res.corrected}")
         return len(tail), new_tail
 
     @staticmethod

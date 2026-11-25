@@ -37,9 +37,22 @@ SUFFIXES = sorted({
 # Forstavelser som kan stå foran nesten hva som helst ("utleid", "uenig", "misforstå")
 PREFIXES = {"u", "ut", "av", "inn", "opp", "ned", "om", "til", "for", "mot", "fram", "frem", "bort", "gjen",
             "over", "under", "sam", "mis", "re", "un", "non", "pre", "sub", "anti", "super", "mega", "kjempe"}
+SPACE_SHIFT_COST = 0.5       # mellomrom flyttet ett tegn ("com eto" -> "come to")
+SPACE_EXTRA_COST = 0.6       # mellomrom midt i et ord ("conclusio n" -> "conclusion")
+PAIR_PART_LOGP = -12.5       # begge de nye ordene må være noenlunde vanlige
+PAIR_MARGIN = 2.0            # hvor mye bedre det nye ordparet må være
+PAIR_BAD_LOGP = -13.5        # ett av ordene er ukjent eller svært sjeldent ("eto"): vanlig margin
+PAIR_MARGIN_KNOWN = 7.0      # begge ordene finnes: det nye paret må være ~1000x mer sannsynlig
 PROPER_LOWER_PENALTY = 3.0   # "sp" med små bokstaver er mye sjeldnere enn "Sp" (Senterpartiet)
 LOOKALIKE_MAX_LOGP = -8.5    # ord som bare mangler æ/ø/å ("pa") kan rettes selv om de er litt vanlige
 LOOKALIKE_RATIO = 4.0        # ... hvis alternativet er minst e^4 ~ 55x mer sannsynlig i sammenhengen
+
+
+def _deletes_transposes(w: str) -> set[str]:
+    out = {w[:i] + w[i + 1:] for i in range(len(w))}
+    out |= {w[:i] + w[i + 1] + w[i] + w[i + 2:] for i in range(len(w) - 1)}
+    out.discard(w)
+    return out
 
 
 def _only_lookalikes(a: str, b: str) -> bool:
@@ -71,6 +84,7 @@ class Correction:
     reason: str = ""
     score: float = 0.0
     alternatives: list[tuple[str, float]] = field(default_factory=list)
+    back: int = 0            # rettelsen starter så mange tegn FØR ordet (brukes når forrige ord også endres)
 
 
 class Engine:
@@ -125,10 +139,22 @@ class Engine:
         e1 = edits1(w, True)
         found.update(c for c in e1 if c in lex)
         if len(w) <= 13:
+            # To feil: (a) to sannsynlige feil, (b) én hvilken som helst feil + en ekstra/byttet bokstav,
+            # (c) en ekstra bokstav + én hvilken som helst feil. Dekker "cocluision" -> "conclusion"
+            # (manglende n + ekstra i) uten å prøve alle 600 x 600 kombinasjoner.
             for x in edits1(w, False) if len(w) > 3 else e1:
                 for y in edits1(x, False):
                     if y in lex:
                         found.add(y)
+            if len(w) > 3:
+                for x in e1:
+                    for y in _deletes_transposes(x):
+                        if y in lex:
+                            found.add(y)
+                for x in _deletes_transposes(w):
+                    for y in edits1(x, True):
+                        if y in lex:
+                            found.add(y)
         found.discard(w)
         out = []
         for c in found:
@@ -312,6 +338,59 @@ class Engine:
         if best is None:
             return None
         return finish(best[1], "sjeldent ord, mye mer sannsynlig alternativ", -best[0])
+
+    # ------------------------------------------------------------ mellomrom på feil sted
+    def correct_pair(self, p: str, w: str, ctx: str | None, sentence_start: bool = False) -> Correction | None:
+        """Forrige ord p + dette ordet w, når mellomrommet trolig havnet feil:
+        "com eto" -> "come to", "conclusio n" -> "conclusion", "th e" -> "the"."""
+        if not (p.isalpha() and w.isalpha()) or not (w.islower() and (p.islower() or p == p.capitalize())):
+            return None
+        if p != p.lower() and not sentence_start:
+            return None                                   # stor forbokstav midt i setningen: trolig et navn
+        lp, lw = p.lower(), w.lower()
+        if lp in self.ignore or lw in self.ignore:
+            return None
+
+        def bad(x: str) -> bool:
+            return x not in self.lex or self._best_logp(x) < PAIR_BAD_LOGP
+        # To kjente ord ("ha nikke"): bare hvis det nye paret er overveldende mer sannsynlig ("han ikke")
+        margin = PAIR_MARGIN if (bad(lp) or bad(lw)) else PAIR_MARGIN_KNOWN
+
+        # Slik det står nå (med den beste enkeltrettelsen av w, hvis det finnes en)
+        here_w = -self.logp(lw, lp)
+        if lw not in self.lex or bad(lw):
+            maxc = self._max_cost(len(lw))
+            for c, cost in self.candidates(lw):
+                if cost <= maxc:
+                    here_w = min(here_w, K * cost - self.logp(c, lp))
+        s_orig = -self.logp(lp, ctx) + here_w
+
+        s = lp + lw
+        n = len(lp)
+        best = None
+
+        def ok_part(x: str) -> bool:
+            if len(x) == 1:
+                return x in ONE_LETTER[NB] | ONE_LETTER[EN]
+            return x in self.lex and self._best_logp(x) > PAIR_PART_LOGP and x not in self.lex.proper
+
+        for k in (n - 2, n - 1, n + 1, n + 2):
+            if 1 <= k < len(s):
+                a, b = s[:k], s[k:]
+                if ok_part(a) and ok_part(b):
+                    sc = K * SPACE_SHIFT_COST * abs(k - n) - self.logp(a, ctx) - self.logp(b, a)
+                    if best is None or sc < best[0]:
+                        best = (sc, f"{a} {b}")
+        if s in self.lex and self._best_logp(s) > PAIR_PART_LOGP:          # mellomrom midt i et ord
+            sc = K * SPACE_EXTRA_COST - self.logp(s, ctx)
+            if best is None or sc < best[0]:
+                best = (sc, s)
+        if best is None or best[0] + margin / self.scale >= s_orig:
+            return None
+        out = best[1]
+        if p != lp:
+            out = out[:1].upper() + out[1:]
+        return Correction(f"{p} {w}", out, "mellomrom på feil sted", best[0], back=len(p) + 1)
 
     # ------------------------------------------------------------ læring
     def note_undo(self, word: str) -> bool:
