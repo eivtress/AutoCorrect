@@ -135,9 +135,15 @@ class Tracker:
         word = t[start:end]
         if not word or not word[0].isalpha():
             return None
+        guessed_start = False
         if start == 0:
             if not self.known_start:
-                return None              # markøren kan ha stått midt i et ord da vi begynte å følge med
+                # Markøren kan ha stått midt i et ord da vi begynte å følge med (etter klikk/piltast).
+                # Men et ord som starter med stor bokstav (og ikke er STORE BOKSTAVER) er nesten
+                # alltid starten på et nytt ord.
+                if not (word[0].isupper() and not word.isupper()):
+                    return None
+                guessed_start = True
         elif not (t[start - 1].isspace() or t[start - 1] in OPENERS):
             return None                  # "www.vg", "e-post@x", "abc123"
         # Hele "ordet" fra forrige mellomrom: hopp over URL-er, e-post, filnavn, tall
@@ -148,6 +154,8 @@ class Tracker:
         if t[end:].count(".") > 1:
             return None                  # "osv..." og lignende
         prev, sentence_start = self._context(start)
+        if guessed_start:
+            sentence_start = True        # vi vet ikke hva som står foran: behandles strengt som setningsstart
         job = FixJob(self.epoch, self.base + start, word, prev, sentence_start)
         # Forrige ord, hvis det står rett foran med ett mellomrom og ingen tegnsetting
         if start >= 2 and t[start - 1] == " " and t[start - 2].isalpha():

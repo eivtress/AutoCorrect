@@ -78,6 +78,22 @@ class EngineTests(unittest.TestCase):
                         ("a", "lot", "is"), ("for", "bi", "gikk"), ("kom", "mer", "han")]:
             self.assertIsNone(e.correct_pair(p, w, c), (p, w))
 
+    def test_capitalized_first_word(self):
+        e = self.eng
+        e.reset_language()
+        for typed, want in [("Angåendem", "Angående"), ("Jge", "Jeg"), ("Akkuart", "Akkurat"), ("Kanksje", "Kanskje")]:
+            self.assertEqual(e.correct(typed, START, True).corrected, want)
+        for name in ["Tressel", "Eivind", "Aila", "Dacy", "Sp"]:           # navn får stå
+            self.assertIsNone(e.correct(name, START, True), name)
+
+    def test_typos_inside_compound_words(self):
+        e = self.eng
+        e.reset_language()
+        self.assertEqual(e.correct("frisjonskjraften", "på").corrected, "friksjonskraften")
+        self.assertEqual(e.correct("skirvefeiler", "mange").corrected, "skrivefeiler")
+        for w in ["varmepumpeteknikk", "kneoperasjon", "lærerstreiken"]:   # riktige sammensatte ord
+            self.assertIsNone(e.correct(w, None), w)
+
     def test_typo_cost_keyboard(self):
         self.assertLess(typo_cost("sp", "så"), 0.5)          # p og å er naboer
         self.assertLess(typo_cost("ikek", "ikke"), 0.5)      # ombytte

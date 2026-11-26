@@ -90,6 +90,15 @@ class Pipeline(unittest.TestCase):
         sim.settle()
         self.assertEqual(sim.field.text, "takk Med vennlig hilsen ")
 
+    def test_capitalized_first_word_after_arrow_key_is_corrected(self):
+        sim = SimWindows()
+        sim.type("hei ")
+        sim.settle()
+        sim.type("←")          # vi vet ikke hva som står foran, men stor bokstav = nytt ord
+        sim.type("Angåendem møtet ")
+        sim.settle()
+        self.assertEqual(sim.field.text, "hei Angående møtet ")
+
     def test_urls_and_emails_untouched(self):
         sim = self.run_sim("se www.vg.no eller skriv til ola@firma.no nå ")
         self.assertEqual(sim.field.text, "se www.vg.no eller skriv til ola@firma.no nå ")

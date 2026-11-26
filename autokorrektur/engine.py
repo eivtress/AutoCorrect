@@ -19,7 +19,7 @@ import threading
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 
-from .keyboard_model import LETTERS, LOOKALIKE, edits1, typo_cost
+from .keyboard_model import LETTERS, LOOKALIKE, edits1, sub_cost, typo_cost
 from .lexicon import EN, FLOOR, NB, START, Lexicon
 
 K = 7.0                      # hvor mye én tastefeil "koster" i forhold til ordfrekvens
@@ -43,9 +43,31 @@ PAIR_PART_LOGP = -12.5       # begge de nye ordene må være noenlunde vanlige
 PAIR_MARGIN = 2.0            # hvor mye bedre det nye ordparet må være
 PAIR_BAD_LOGP = -13.5        # ett av ordene er ukjent eller svært sjeldent ("eto"): vanlig margin
 PAIR_MARGIN_KNOWN = 7.0      # begge ordene finnes: det nye paret må være ~1000x mer sannsynlig
-PROPER_LOWER_PENALTY = 3.0   # "sp" med små bokstaver er mye sjeldnere enn "Sp" (Senterpartiet)
+PROPER_LOWER_PENALTY = 3.0
+STRICT_MAX_COST = 1.0        # stor forbokstav først i setningen: maks én hel tastefeil
+STRICT_MIN_LOGP = -11.5      # ... og bare til vanlige ord
+COMPOUND_PART_LOGP = -14.0   # delene i et sammensatt ord må finnes og ikke være svært sjeldne
+COMPOUND_PENALTY = 2.0       # litt dyrere enn å rette til et helt ord som finnes
+COMPOUND_FIXED_LOGP = -14.0  # en del som rettes må bli et vanlig ord
+COMPOUND_MAX_COST = 1.5   # "sp" med små bokstaver er mye sjeldnere enn "Sp" (Senterpartiet)
 LOOKALIKE_MAX_LOGP = -8.5    # ord som bare mangler æ/ø/å ("pa") kan rettes selv om de er litt vanlige
 LOOKALIKE_RATIO = 4.0        # ... hvis alternativet er minst e^4 ~ 55x mer sannsynlig i sammenhengen
+
+
+def _single_slip(typed: str, word: str) -> bool:
+    """Én enkelt slurvefeil: én bokstav for mye/for lite, to naboer byttet om, eller nabotast.
+    Brukes for ord med stor forbokstav, så navn som "Tressel" (e->u) og "Aila" (to bytter) får stå."""
+    a, b = typed, word
+    if len(a) == len(b) + 1:
+        return any(a[:i] + a[i + 1:] == b for i in range(len(a)))
+    if len(b) == len(a) + 1:
+        return any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+    if len(a) != len(b):
+        return False
+    diff = [i for i in range(len(a)) if a[i] != b[i]]
+    if len(diff) == 1:
+        return sub_cost(a[diff[0]], b[diff[0]]) < 1.0
+    return len(diff) == 2 and diff[1] == diff[0] + 1 and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]]
 
 
 def _deletes_transposes(w: str) -> set[str]:
@@ -99,6 +121,8 @@ class Engine:
         self._prior = 1.0 if prefer == NB else -1.0
         self._cache: OrderedDict[str, tuple[tuple[str, float], ...]] = OrderedDict()
         self._cache_lock = threading.Lock()
+        self._part_cache: dict = {}
+        self._valid_cache: dict = {}
 
     # ------------------------------------------------------------ språk
     def p_nb(self) -> float:
@@ -271,13 +295,19 @@ class Engine:
             cheap = any(cost <= 0.5 and self._best_logp(c) > -12 for c, cost in self.candidates(low))
             if not cheap and self.plausible_new_word(low):
                 return None
-        maxc = self._max_cost(len(low)) * (0.5 if strict else 1.0)
+        maxc = self._max_cost(len(low))
+        if strict:
+            # Stor forbokstav først i setningen: kan være et navn. Rett bare til et VANLIG ord som ikke
+            # er et navn, og bare med én tastefeil ("Angåendem" -> "Angående", men "Aila" får stå).
+            maxc = min(maxc, STRICT_MAX_COST)
         scored = []
         for c, cost in self.candidates(low):
             if cost > maxc:
                 continue
-            if strict and (c in self.lex.proper or self._best_logp(c) < -11):
-                continue                     # stor forbokstav først i setningen: kan være et navn
+            if strict and (c in self.lex.proper or self._best_logp(c) < STRICT_MIN_LOGP
+                           or not _single_slip(low, c)
+                           or (len(c) < 4 and sorted(c) != sorted(low))):   # korte ord: bare ombytte ("Jge")
+                continue
             s = K * cost - self.logp(c, prev)
             scored.append((s, c))
         scored.sort()
@@ -286,12 +316,94 @@ class Engine:
         split = self._split(low, prev) if len(low) >= 5 else None
         if split and (best is None or split[0] < best[0]):
             return finish(split[1], "manglende mellomrom", split[0])
+        if best is None and not strict:
+            comp = self._compound_fix(low, maxc)    # "frisjonskjraften" -> "friksjonskraften"
+            if comp:
+                return finish(comp[1], "skrivefeil i sammensatt ord", comp[0])
         if best is None:
             return None
         word = best[1]
         if word in CONTRACTIONS:
             word = CONTRACTIONS[word]
         return finish(word, "ukjent ord", best[0], [(c, s) for s, c in scored[:4]])
+
+    # ------------------------------------------------------------ skrivefeil inne i sammensatte ord
+    def _part_options(self, seg: str, min_logp: float) -> list[tuple[str, float]]:
+        """Riktige versjoner av en del av et sammensatt ord: delen selv (kostnad 0) eller ord én feil unna."""
+        hit = self._part_cache.get((seg, min_logp))
+        if hit is not None:
+            return hit
+        out = []
+        if self._known(seg, min_logp):
+            out.append((seg, 0.0))
+        if len(seg) >= 3:
+            for c in edits1(seg, True):
+                if c in self.lex and self._best_logp(c) > min_logp and c not in self.lex.proper:
+                    cost = typo_cost(seg, c)
+                    if cost <= 1.0:
+                        out.append((c, cost))
+        out.sort(key=lambda x: (x[1], -self._best_logp(x[0])))
+        out = out[:4]
+        if len(self._part_cache) > 20000:
+            self._part_cache.clear()
+        self._part_cache[(seg, min_logp)] = out
+        return out
+
+    def _valid_compound(self, w: str, depth: int = 3) -> bool:
+        """Kan ordet bygges av kjente ord (opptil tre ledd, med binde-s/-e)? "varmepumpeteknikk", "kneoperasjon"."""
+        key = (w, depth)
+        hit = self._valid_cache.get(key)
+        if hit is not None:
+            return hit
+        ok = False
+        for i in range(2, len(w) - 2):
+            a, b = w[:i], w[i:]
+            if len(a) < 3 and a not in PREFIXES:
+                continue
+            b_ok = (self._known(b, COMPOUND_PART_LOGP) or (len(b) >= 5 and self._inflected(b))
+                    or (depth > 1 and len(b) >= 6 and self._valid_compound(b, depth - 1)))
+            if not b_ok:
+                continue
+            cores = [a] + ([a[:-1]] if len(a) >= 5 and a[-1] in "se" else [])
+            if any(c in PREFIXES or self._known(c, COMPOUND_PART_LOGP)
+                   or (depth > 1 and len(c) >= 6 and self._valid_compound(c, depth - 1)) for c in cores):
+                ok = True
+                break
+        if len(self._valid_cache) > 20000:
+            self._valid_cache.clear()
+        self._valid_cache[key] = ok
+        return ok
+
+    def _compound_fix(self, w: str, maxc: float):
+        """Del ordet i to og rett hver del for seg. Første del kan ha binde-s/-e ("friksjon-s-kraften")."""
+        n = len(w)
+        if n < 8 or n > 30 or self.p_nb() < 0.5 or self._valid_compound(w):
+            return None                      # bare norsk: engelsk setter ikke sammen ord på denne måten
+        best = None
+        def ok_change(seg, fixed, cost, core):
+            # en del som endres må være én enkel slurvefeil og bli et vanlig ord
+            return cost == 0 or (_single_slip(seg, fixed) and self._best_logp(core) > COMPOUND_FIXED_LOGP)
+
+        for i in range(4, n - 3):
+            a, b = w[:i], w[i:]
+            firsts = [(x, c, a, x) for x, c in self._part_options(a, COMPOUND_PART_LOGP)]
+            if len(a) >= 5 and a[-1] in "se":
+                firsts += [(x + a[-1], c, a[:-1], x) for x, c in self._part_options(a[:-1], COMPOUND_PART_LOGP)]
+            firsts = [f for f in firsts if len(f[3]) >= 4 and ok_change(f[2], f[3], f[1], f[3])]
+            if not firsts:
+                continue
+            seconds = [(x, c) for x, c in self._part_options(b, COMPOUND_PART_LOGP)
+                       if len(x) >= 4 and ok_change(b, x, c, x)]
+            for fa, ca, _seg, _core in firsts:
+                for fb, cb in seconds:
+                    cost = ca + cb
+                    if cost == 0 or cost > min(maxc, COMPOUND_MAX_COST):
+                        continue
+                    core = fa[:-1] if fa not in self.lex else fa
+                    s = K * cost - 0.5 * (self._best_logp(core) + self._best_logp(fb)) + COMPOUND_PENALTY
+                    if best is None or s < best[0]:
+                        best = (s, fa + fb)
+        return best
 
     def _split(self, low, prev):
         best = None
