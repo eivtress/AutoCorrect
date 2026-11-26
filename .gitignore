@@ -23,3 +23,6 @@ dist/
 /user_words.txt
 /replacements.txt
 /config.json
+
+# Utpakkede nedlastinger
+/AutoKorrektur-*/

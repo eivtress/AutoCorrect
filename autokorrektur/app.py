@@ -411,6 +411,37 @@ def main() -> None:
             message_box(f"AutoKorrektur kunne ikke starte:\n\n{err[-1500:]}", "AutoKorrektur", MB_ICONWARNING)
         except Exception:
             print(err, file=sys.stderr)
+        _offer_fix_by_update()
+
+
+def _offer_fix_by_update() -> None:
+    """Etter et krasj ved oppstart: finnes det en nyere versjon, kan den rette feilen. Tilby den."""
+    try:
+        from . import system, updater
+        from .tray import ask_yes_no, message_box
+        if not updater.available():
+            return
+        m = updater.check()
+        if not m:
+            return
+        if not updater.runtime_ok(m):
+            if ask_yes_no(f"Versjon {m['version']} er ute og retter kanskje feilen. Den krever en ny full pakke.\n\n"
+                          "Åpne nedlastingen?"):
+                os.startfile(m.get("full_zip") or m["app_zip"])
+            return
+        if ask_yes_no(f"Versjon {m['version']} er ute og retter kanskje feilen.\n\nOppdatere nå?"):
+            updater.install(m)
+            exe = system.launcher()
+            if exe:
+                system.start_detached(exe, "--after-update")
+            else:
+                message_box("Oppdatert. Start AutoKorrektur på nytt.", "AutoKorrektur")
+    except Exception as e:
+        try:
+            with open(USER_DIR / "feil.log", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  feil ved oppdatering etter krasj: {e!r}\n")
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

@@ -458,7 +458,7 @@ class HookLoop:
         msg = wt.MSG()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_REINSTALL and not msg.hwnd:
+                if msg.message == WM_REINSTALL and not msg.hWnd:
                     self.reinstalls += 1
                     self.log("hooken var borte; installerer den på nytt")
                     self._install()
