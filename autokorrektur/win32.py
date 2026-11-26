@@ -102,6 +102,9 @@ user32.GetWindowLongW.argtypes = (wt.HWND, ctypes.c_int)
 user32.GetWindowLongW.restype = ctypes.c_long
 user32.GetClassNameW.argtypes = (wt.HWND, wt.LPWSTR, ctypes.c_int)
 user32.PostThreadMessageW.argtypes = (wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM)
+user32.TranslateMessage.argtypes = (ctypes.POINTER(wt.MSG),)
+user32.DispatchMessageW.argtypes = (ctypes.POINTER(wt.MSG),)
+user32.DispatchMessageW.restype = ctypes.c_ssize_t
 user32.GetLastInputInfo.argtypes = (ctypes.POINTER(LASTINPUTINFO),)
 user32.GetLastInputInfo.restype = wt.BOOL
 kernel32.GetModuleHandleW.argtypes = (wt.LPCWSTR,)
@@ -341,9 +344,22 @@ def is_admin() -> bool:
         return False
 
 
-def already_running(name: str = "Local\\AutoKorrekturV3") -> bool:
-    kernel32.CreateMutexW(None, False, name)
-    return ctypes.get_last_error() == 183           # ERROR_ALREADY_EXISTS
+_mutex = None
+
+
+def already_running(name: str = "Local\\AutoKorrekturV3", wait: float = 0.0) -> bool:
+    """True hvis en annen AutoKorrektur kjører. wait > 0: vent så lenge på at den avslutter (etter oppdatering)."""
+    global _mutex
+    end = time.monotonic() + wait
+    while True:
+        h = kernel32.CreateMutexW(None, False, name)
+        if ctypes.get_last_error() != 183:          # ERROR_ALREADY_EXISTS
+            _mutex = h                              # holdes åpen så lenge vi kjører
+            return False
+        kernel32.CloseHandle(h)
+        if time.monotonic() >= end:
+            return True
+        time.sleep(0.25)
 
 
 def ms_since_last_input() -> int:
@@ -427,17 +443,29 @@ class HookLoop:
             except Exception:
                 pass
 
-    def run(self, watcher: WindowWatcher) -> None:
+    def quit(self) -> None:
+        user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)
+
+    def run(self, watcher: WindowWatcher, on_start=None, on_exit=None) -> None:
+        """Installerer hooken og kjører meldingsløkken til quit(). on_start kjøres på denne tråden
+        (her lages ikonet ved klokken, som deler meldingsløkken)."""
         self.thread_id = kernel32.GetCurrentThreadId()
         kernel32.SetConsoleCtrlHandler(self._ctrl, True)
         self._install()
         threading.Thread(target=self._watchdog, args=(watcher,), daemon=True, name="watchdog").start()
+        if on_start:
+            on_start()
         msg = wt.MSG()
         try:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                if msg.message == WM_REINSTALL:
+                if msg.message == WM_REINSTALL and not msg.hwnd:
                     self.reinstalls += 1
                     self.log("hooken var borte; installerer den på nytt")
                     self._install()
+                    continue
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
         finally:
             self._uninstall()
+            if on_exit:
+                on_exit()

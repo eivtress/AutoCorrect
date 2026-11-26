@@ -1,4 +1,4 @@
 # Faste erstatninger: det du skriver = det du vil ha. Ett par per linje.
-# Brukes alltid, uansett sammenheng. (Vanlige feil som sp -> så klarer motoren nå selv.)
+# Brukes alltid, uansett sammenheng. Lagre filen, så tas endringene i bruk med en gang.
 # Eksempel:
 # mvh2=Med vennlig hilsen

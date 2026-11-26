@@ -4,25 +4,27 @@ Retter skrivefeil automatisk i **alle** Windows-programmer når du trykker mello
 Du trenger bare Python 3.10 eller nyere. Ingen pip-pakker.
 
 ## Kom i gang
-1. Dobbeltklikk `start.bat`. Velg heller **Kjør som administrator** hvis den også skal virke i programmer som selv kjører som administrator.
-2. Skriv i et hvilket som helst program. Rettelsene vises i konsollvinduet, for eksempel `sp → så`.
+**Kolleger:** Pakk ut `AutoKorrektur-<versjon>.zip`, dobbeltklikk `AutoKorrektur.exe` og svar **Ja** for å installere.
+Appen trenger ikke Python eller administratorrettigheter. Den starter når du logger på og ligger som et blått ikon ved klokken.
+
+**Utvikling (denne mappen):**
+- `python -m autokorrektur --console` starter appen med ikon, og rettelsene vises i konsollen.
+- `python -m autokorrektur --try "jge sp deg"` prøver rettemotoren uten å starte tastaturhooken.
+- `python tools/package.py --repo bruker/repo` bygger pakken til kolleger. Se [PUBLISERING.md](PUBLISERING.md).
 
 | Handling | Effekt |
 |---|---|
-| **Pause/Break** | slår av og på (med pipelyd) |
-| **Backspace rett etter en rettelse** | angrer, og du får tilbake det du skrev. Angrer du samme ord to ganger, lagres det i `learned_words.txt` og rettes aldri igjen |
-| **Ctrl+C i konsollvinduet** | avslutter |
-| `start_uten_vindu.bat` | kjører uten konsollvindu (avslutt i Oppgavebehandling: `pythonw.exe`) |
-| `python -m autokorrektur --try "jge sp deg"` | prøver rettemotoren uten å starte tastaturhooken |
+| **Pause/Break** | slår av og på (ikonet blir grått) |
+| **Backspace rett etter en rettelse** | angrer. Angrer du samme ord to ganger, lærer appen det |
+| **Høyreklikk ikonet** | ordlister, siste rettelser, autostart, hvor mye den retter, oppdatering, avslutt |
 
-## Filer du kan redigere
-- `user_words.txt`: ord som aldri skal rettes (fagord, forkortelser, navn). De kan også være mål for en rettelse.
-- `replacements.txt`: faste erstatninger som `mvh2=Med vennlig hilsen`. Kan inneholde tall.
-- `config.json`:
-  - `aggressiveness`: 0.7 er forsiktig, 1.0 er normal, 1.3 retter mer.
-  - `prefer_language`: `nb` eller `en`.
-  - `extra_blocked_processes`: programmer som aldri skal røres, for eksempel `["excel.exe"]`.
-  - Terminaler, kodeeditorer, CAD-programmer og passordbehandlere er blokkert fra før. Lista står i `autokorrektur/app.py`.
+## Dine filer
+Filene ligger i `%APPDATA%\AutoKorrektur`, og oppdateringer rører dem aldri. Åpne dem fra menyen under **Ordlister**. Endringene tas i bruk så snart du lagrer.
+- `user_words.txt`: ord som aldri skal rettes (fagord, forkortelser, navn).
+- `replacements.txt`: faste erstatninger, for eksempel `mvh2=Med vennlig hilsen`.
+- `learned_words.txt`: ord appen har lært fordi du angret rettelsen.
+- `config.json`: innstillingene fra menyen, pluss `extra_blocked_processes` for programmer som aldri skal røres.
+- `feil.log`: tekniske feilmeldinger, hvis noe går galt. Den inneholder aldri det du skriver.
 
 ## Hva er nytt i v3
 - **Ingen doble mellomrom eller tegn i feil rekkefølge.** v2 holdt tilbake mellomrommet og alt du skrev mens motoren tenkte. Hvis Windows ble utålmodig, slapp det tastetrykket gjennom, og v2 skrev det en gang til. v3 stopper aldri tastetrykkene dine mens motoren tenker. Når rettelsen er klar, sletter v3 tilbake til ordet og skriver rettelsen pluss det du har rukket å skrive etterpå. Hvert tastetrykk er sett, så v3 vet nøyaktig hva som står der. Tastetrykk holdes bare igjen de få millisekundene rettelsen er på vei inn, og spilles av i riktig rekkefølge etterpå.
@@ -40,7 +42,9 @@ Du trenger bare Python 3.10 eller nyere. Ingen pip-pakker.
 1. `win32.py`: En global tastaturhook (`WH_KEYBOARD_LL`) gjør hvert tastetrykk om til et tegn etter tastaturoppsettet ditt.
 2. `tracker.py`: Holder styr på teksten foran markøren. Ved mellomrom finner den ordet og ordet foran. Er den i tvil, lar den ordet være. Det gjelder etter piltast, musklikk og Ctrl-snarveier, og for URL-er, e-post og tall.
 3. `engine.py`: Finner kandidater opptil to tastefeil unna og gir hver kandidat poeng etter formelen `7 × tastefeil-kostnad − log P(ord | forrige ord)`. Kostnaden følger det norske tastaturet (`keyboard_model.py`): nabotast og ombytte er billig, helt feil tast er dyrt. Et ord som finnes, endres bare når en kandidat ett tastetrykk unna er minst ca. 700 ganger mer sannsynlig.
-4. `router.py`: En egen tråd regner ut rettelsen. Kandidatene beregnes allerede mens du skriver ordet, så svaret er som regel klart før du trykker mellomrom. Rettelsen sendes med én atomisk `SendInput`.
+4. `router.py`: En egen tråd regner ut rettelsen. Kandidatene beregnes allerede mens du skriver ordet, så svaret er som regel klart før du trykker mellomrom. Rettelsen sendes som vanlige tastetrykk i én atomisk `SendInput`.
+5. `tray.py`, `system.py`, `updater.py` og `settings.py` står for ikonet med menyen, autostart og installering, oppdatering via GitHub og filene dine.
+6. `launcher/AutoKorrektur.cs` er et lite startprogram. `tools/package.py` kompilerer det med `csc.exe`, som følger med Windows, og pakker det sammen med en innebygd, signert Python fra python.org.
 
 ## Testing
 - `python -m unittest discover -s tests`: tester motoren og hele kjeden i en simulert Windows-inndatakø. Testene skriver veldig fort mot en treg motor og sjekker at det aldri blir doble mellomrom eller tegn som forsvinner.

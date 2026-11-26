@@ -9,8 +9,17 @@ venv/
 *.tar.gz
 
 # Personlige/lokale filer appen lager
-learned_words.txt
+/learned_words.txt
 *.log
 
 # Testfiler
 test1.txt
+
+# Bygg
+build/
+dist/
+
+# Gamle personlige filer (flyttet til %APPDATA%\AutoKorrektur)
+/user_words.txt
+/replacements.txt
+/config.json

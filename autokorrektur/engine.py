@@ -92,6 +92,7 @@ class Engine:
         self.lex = lexicon
         self.scale = max(0.3, min(2.0, aggressiveness))
         self.ignore: set[str] = set()                # aldri rett disse (brukerord, lærte ord)
+        self.session_ignore: set[str] = set()        # angret i denne økten
         self.replacements: dict[str, str] = {}       # faste erstatninger
         self.undo_counts: dict[str, int] = {}
         self._lang_votes: deque[float] = deque(maxlen=8)
@@ -397,6 +398,7 @@ class Engine:
         """Brukeren angret en rettelse. True = ordet bør lagres permanent."""
         w = word.lower()
         self.ignore.add(w)
+        self.session_ignore.add(w)
         self.undo_counts[w] = self.undo_counts.get(w, 0) + 1
         return self.undo_counts[w] >= 2
 

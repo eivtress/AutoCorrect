@@ -1,5 +1,6 @@
 # Ord som ALDRI skal rettes (ett per linje): fagord, forkortelser, navn, slang.
 # De brukes også som rettemål, så "prosjketering" kan bli "prosjektering" hvis det står her.
+# Lagre filen, så tas endringene i bruk med en gang.
 # Eksempel:
 # bim
 # ifc
