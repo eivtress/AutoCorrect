@@ -50,6 +50,7 @@ COMPOUND_PART_LOGP = -14.0   # delene i et sammensatt ord må finnes og ikke væ
 COMPOUND_PENALTY = 2.0       # litt dyrere enn å rette til et helt ord som finnes
 COMPOUND_FIXED_LOGP = -14.0  # en del som rettes må bli et vanlig ord
 COMPOUND_MAX_COST = 1.5   # "sp" med små bokstaver er mye sjeldnere enn "Sp" (Senterpartiet)
+STUTTER_COST = 0.5           # stavelse skrevet to ganger ("prosjektetet") regnes som én billig feil
 LOOKALIKE_MAX_LOGP = -8.5    # ord som bare mangler æ/ø/å ("pa") kan rettes selv om de er litt vanlige
 LOOKALIKE_RATIO = 4.0        # ... hvis alternativet er minst e^4 ~ 55x mer sannsynlig i sammenhengen
 
@@ -74,6 +75,16 @@ def _deletes_transposes(w: str) -> set[str]:
     out = {w[:i] + w[i + 1:] for i in range(len(w))}
     out |= {w[:i] + w[i + 1] + w[i] + w[i + 2:] for i in range(len(w) - 1)}
     out.discard(w)
+    return out
+
+
+def _stutter_fixes(w: str) -> set[str]:
+    """En stavelse skrevet to ganger: "prosjektetet" -> "prosjektet", "ttiltil" -> "til"."""
+    out = set()
+    for k in (2, 3):
+        for i in range(len(w) - 2 * k + 1):
+            if w[i:i + k] == w[i + k:i + 2 * k]:
+                out.add(w[:i + k] + w[i + 2 * k:])
     return out
 
 
@@ -181,9 +192,13 @@ class Engine:
                         if y in lex:
                             found.add(y)
         found.discard(w)
+        stutter = {c for c in _stutter_fixes(w) if c in lex and c != w}
+        found |= stutter
         out = []
         for c in found:
             cost = typo_cost(w, c)
+            if c in stutter:
+                cost = min(cost, STUTTER_COST)
             if cost <= 2.2:
                 out.append((c, cost))
         res = tuple(out)
@@ -305,7 +320,7 @@ class Engine:
             if cost > maxc:
                 continue
             if strict and (c in self.lex.proper or self._best_logp(c) < STRICT_MIN_LOGP
-                           or not _single_slip(low, c)
+                           or not (_single_slip(low, c) or c in _stutter_fixes(low))
                            or (len(c) < 4 and sorted(c) != sorted(low))):   # korte ord: bare ombytte ("Jge")
                 continue
             s = K * cost - self.logp(c, prev)

@@ -94,6 +94,13 @@ class EngineTests(unittest.TestCase):
         for w in ["varmepumpeteknikk", "kneoperasjon", "lærerstreiken"]:   # riktige sammensatte ord
             self.assertIsNone(e.correct(w, None), w)
 
+    def test_doubled_syllable(self):
+        e = self.eng
+        e.reset_language()
+        self.assertEqual(e.correct("prosjektetet", "i").corrected, "prosjektet")
+        self.assertEqual(e.correct("Prosjektetet", START, True).corrected, "Prosjektet")
+        self.assertEqual(e.correct("dokumentetet", "i").corrected, "dokumentet")
+
     def test_typo_cost_keyboard(self):
         self.assertLess(typo_cost("sp", "så"), 0.5)          # p og å er naboer
         self.assertLess(typo_cost("ikek", "ikke"), 0.5)      # ombytte
