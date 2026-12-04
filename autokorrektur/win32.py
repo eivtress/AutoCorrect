@@ -382,6 +382,8 @@ class HookLoop:
         self.thread_id = 0
         self.reinstalls = 0
 
+    KB_QUIET = 30.0
+
     def _keyboard(self, nCode, wParam, lParam):
         if nCode == 0:
             try:
@@ -410,13 +412,22 @@ class HookLoop:
         return True
 
     def _install(self) -> None:
-        self._uninstall()
+        """Ny hook installeres FØR den gamle fjernes. Begge kalles bare når denne tråden henter
+        meldinger, så ingen tastetrykk går tapt eller telles to ganger under byttet."""
         mod = kernel32.GetModuleHandleW(None)
-        self._kb = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kb_proc, mod, 0)
-        if not self._kb:
+        kb = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kb_proc, mod, 0)
+        if not kb:
+            if self._kb:
+                self.log(f"feil: kunne ikke installere tastaturhooken på nytt ({ctypes.get_last_error()})")
+                return
             raise OSError(f"Kunne ikke installere tastaturhook (feilkode {ctypes.get_last_error()})")
-        self._mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, self._mouse_proc, mod, 0)
-        self.router.last_event = time.monotonic()
+        mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, self._mouse_proc, mod, 0)
+        self._uninstall()
+        self._kb, self._mouse = kb, mouse
+        now = time.monotonic()
+        self.router.last_event = now
+        if hasattr(self.router, "last_key"):
+            self.router.last_key = now
 
     def _uninstall(self) -> None:
         if self._kb:
@@ -426,20 +437,33 @@ class HookLoop:
         self._kb = self._mouse = None
 
     def _watchdog(self, watcher: WindowWatcher) -> None:
-        """Windows fjerner en hook uten varsel hvis den har svart for tregt noen ganger.
-        Ser vi tastatur/mus-aktivitet som hooken ikke har fått med seg, installerer vi den på nytt."""
-        last_try = 0.0
+        """Windows fjerner en hook uten varsel hvis den har svart for tregt noen ganger, og tastatur-
+        og musehooken kan forsvinne hver for seg. To kontroller:
+          1. Du bruker PC-en, men ingen av hookene ser noe: installer på nytt med en gang.
+          2. Du bruker PC-en, men tastaturhooken har ikke sett en tast på KB_QUIET sekunder (musen kan
+             fortsatt virke): installer på nytt i stillhet. Det er ufarlig om du bare brukte musen."""
+        last_try = last_quiet = 0.0
         while True:
             time.sleep(1.0)
             try:
+                now = time.monotonic()
                 idle_ms = ms_since_last_input()
-                silent = time.monotonic() - self.router.last_event
-                if idle_ms < 700 and silent > 2.5 and time.monotonic() - last_try > 10:
-                    _, blocked = watcher()
-                    if blocked and not watcher.admin:
-                        continue                          # administratorvindu: hooken får ikke se noe der
-                    last_try = time.monotonic()
-                    user32.PostThreadMessageW(self.thread_id, WM_REINSTALL, 0, 0)
+                if idle_ms >= 700:
+                    continue
+                silent = now - self.router.last_event
+                kb_silent = now - getattr(self.router, "last_key", self.router.last_event)
+                lost = silent > 2.5 and now - last_try > 10
+                quiet = kb_silent > self.KB_QUIET and now - last_quiet > self.KB_QUIET
+                if not (lost or quiet):
+                    continue
+                _, blocked = watcher()
+                if blocked and not watcher.admin:
+                    continue                              # administratorvindu: hooken får ikke se noe der
+                if lost:
+                    last_try = now
+                else:
+                    last_quiet = now
+                user32.PostThreadMessageW(self.thread_id, WM_REINSTALL, 1 if lost else 0, 0)
             except Exception:
                 pass
 
@@ -460,8 +484,11 @@ class HookLoop:
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == WM_REINSTALL and not msg.hWnd:
                     self.reinstalls += 1
-                    self.log("hooken var borte; installerer den på nytt")
+                    if msg.wParam:
+                        self.log("hook: var borte; installerer den på nytt")
                     self._install()
+                    if hasattr(self.router, "on_hook_reinstalled"):
+                        self.router.on_hook_reinstalled()
                     continue
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))

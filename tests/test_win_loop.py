@@ -63,6 +63,53 @@ class MessageLoopTests(unittest.TestCase):
         self.assertEqual(ran, [True])
         self.assertEqual(exited, [True])
 
+    def test_watchdog_reinstalls_quiet_keyboard_hook(self):
+        """Musehooken lever (musen beveges), men tastaturhooken har vært stille: installer på nytt."""
+        from autokorrektur import win32
+
+        class Router:
+            def __init__(self):
+                self.last_event = time.monotonic()
+                self.last_key = time.monotonic() - 100      # ingen taster sett på lenge
+                self.resets = 0
+
+            def on_key(self, ev, injected, extra):
+                return False
+
+            def on_mouse_click(self):
+                pass
+
+            def on_hook_reinstalled(self):
+                self.resets += 1
+
+        router = Router()
+        hook = win32.HookLoop(router)
+        hook.KB_QUIET = 1.0
+        real_idle = win32.ms_since_last_input
+        win32.ms_since_last_input = lambda: 0                # "du bruker PC-en"
+        stop = threading.Event()
+
+        def mouse_alive():
+            while not stop.is_set():
+                router.last_event = time.monotonic()
+                time.sleep(0.1)
+
+        threading.Thread(target=mouse_alive, daemon=True).start()
+        th = threading.Thread(target=lambda: hook.run(win32.WindowWatcher([], True)), daemon=True)
+        try:
+            th.start()
+            for _ in range(60):
+                if hook.reinstalls:
+                    break
+                time.sleep(0.1)
+        finally:
+            stop.set()
+            win32.ms_since_last_input = real_idle
+            hook.quit()
+            th.join(5)
+        self.assertGreaterEqual(hook.reinstalls, 1)
+        self.assertGreaterEqual(router.resets, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

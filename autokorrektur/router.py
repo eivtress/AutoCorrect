@@ -119,13 +119,18 @@ class Injector:
             def extra_for(i: int, n: int, _b=batch, _k=kind) -> int:
                 return make_extra(_k, _b, i == n - 1)
 
-            if kind_s == "edit":
-                ok = self._send_text(edit[0], edit[1], extra_for)
-                n_events = 2 * (edit[0] + len(edit[1]))
-                self.stats["fix"] += 1
-            else:
-                ok = self._send_keys(payload, extra_for)
-                n_events = len(payload)
+            n_events = 0
+            try:
+                if kind_s == "edit":
+                    n_events = 2 * (edit[0] + len(edit[1]))
+                    self.stats["fix"] += 1
+                    ok = self._send_text(edit[0], edit[1], extra_for)
+                else:
+                    n_events = len(payload)
+                    ok = self._send_keys(payload, extra_for)
+            except Exception as e:                 # tråden må aldri dø: da stopper all retting
+                self.log(f"feil ved sending: {e!r}")
+                ok = False
             with self._cv:
                 if not ok:
                     self.log("Windows avviste innskrivingen (vinduet kjører kanskje som administrator)")
@@ -179,7 +184,7 @@ class Worker:
                 self.active = job is not None
             try:
                 if job is not None:
-                    res = self.engine.correct(job.word, job.prev, job.sentence_start)
+                    res = self.engine.correct(job.word, job.prev, job.sentence_start, job.unsure)
                     if job.pair_word:              # mellomrom på feil sted? ("com eto" -> "come to")
                         pair = self.engine.correct_pair(job.pair_word, job.word, job.pair_prev,
                                                         job.pair_sentence_start)
@@ -214,11 +219,12 @@ class KeyRouter:
         self.caps = False
         self.window = None
         self.blocked = False
-        self.last_event = time.monotonic()
+        self.last_event = time.monotonic()      # siste tast eller musehendelse hooken så
+        self.last_key = time.monotonic()        # siste tast (tastaturhooken kan forsvinne alene)
 
     def on_key(self, ev: KeyEvent, injected: bool, extra: int) -> bool:
         """Returnerer True hvis tastetrykket skal fjernes fra systemet (bare når det holdes igjen)."""
-        self.last_event = time.monotonic()
+        self.last_event = self.last_key = time.monotonic()
         with self.tracker.lock:
             tag = parse_extra(extra) if injected else None
             if tag is not None:
@@ -233,6 +239,11 @@ class KeyRouter:
                 return True
             self._handle(ev)
             return False
+
+    def on_hook_reinstalled(self) -> None:
+        """Hooken ble installert på nytt: tastetrykk kan ha gått forbi oss, så vi vet ikke hva som står der."""
+        with self.tracker.lock:
+            self.tracker.reset()
 
     def on_mouse_click(self) -> None:
         self.last_event = time.monotonic()

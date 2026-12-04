@@ -99,6 +99,21 @@ class Pipeline(unittest.TestCase):
         sim.settle()
         self.assertEqual(sim.field.text, "hei Angående møtet ")
 
+    def test_first_lowercase_word_after_click_is_corrected_carefully(self):
+        sim = SimWindows()
+        sim.type("hei ")
+        sim.settle()
+        sim.type("←")          # som et klikk i et tomt chatfelt: vi vet ikke hva som står foran
+        sim.type("prosjketet er ferdig ")
+        sim.settle()
+        self.assertEqual(sim.field.text, "hei prosjektet er ferdig ")
+        for frag in ["ene ", "ingen ", "skapet ", "sjonen "]:   # kan være slutten av et ord: får stå
+            sim = SimWindows()
+            sim.type("←")
+            sim.type(frag)
+            sim.settle()
+            self.assertEqual(sim.field.text, frag, frag)
+
     def test_urls_and_emails_untouched(self):
         sim = self.run_sim("se www.vg.no eller skriv til ola@firma.no nå ")
         self.assertEqual(sim.field.text, "se www.vg.no eller skriv til ola@firma.no nå ")
@@ -117,6 +132,38 @@ class Pipeline(unittest.TestCase):
             self.assertNotIn("  ", got, typed)
             self.assertEqual(len(got.split()), len(sent), (typed, got))
             self.assertEqual(sim.injector.stats["timeouts"], 0)
+
+
+class InjectorSurvivesErrors(unittest.TestCase):
+    def test_send_error_does_not_kill_thread(self):
+        import threading
+        from autokorrektur.router import Injector
+        lock = threading.RLock()
+        sent, logs = [], []
+        calls = {"n": 0}
+
+        def send_text(bs, text, extra_for):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("SendInput krasjet")
+            sent.append(text)
+            return True
+
+        inj = Injector(lock, send_text, lambda evs, ex: True, log=logs.append)
+        inj.TIMEOUT = 0.05
+        inj.start()
+        with lock:
+            inj.submit(lambda: (1, "a"))
+            inj.submit(lambda: (1, "b"))
+        for _ in range(100):
+            if sent:
+                break
+            time.sleep(0.02)
+        self.assertEqual(sent, ["b"])
+        self.assertTrue(any(m.startswith("feil ved sending") for m in logs), logs)
+        time.sleep(0.3)                                  # ingen hook bekrefter: tidsavbrudd nullstiller
+        with lock:
+            self.assertFalse(inj.busy())
 
 
 if __name__ == "__main__":

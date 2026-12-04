@@ -114,7 +114,7 @@ class App:
                 print(f"{time.strftime('%H:%M:%S')}  {msg}", flush=True)
             except Exception:
                 pass
-        if msg.startswith("feil"):
+        if msg.startswith(("feil", "hook")):          # aldri det du skriver, bare feil og hendelser
             try:
                 with open(USER_DIR / "feil.log", "a", encoding="utf-8") as f:
                     f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
@@ -325,6 +325,11 @@ class App:
         self.hook.quit()
 
     def run(self) -> None:
+        def thread_died(a):                                  # en tråd som dør stille stopper all retting
+            import traceback
+            self.log("feil i tråd " + (a.thread.name if a.thread else "?") + ": "
+                     + "".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)).strip())
+        threading.excepthook = thread_died
         self.injector.start()
         self.worker.start()
         threading.Thread(target=self._watch_user_files, daemon=True, name="files").start()

@@ -218,8 +218,11 @@ class Engine:
         return base * self.scale
 
     # ------------------------------------------------------------ hovedfunksjon
-    def correct(self, typed: str, prev: str | None = None, sentence_start: bool = False) -> Correction | None:
-        """typed: ordet slik det står. prev: forrige ord (små bokstaver), START etter punktum, None hvis ukjent."""
+    def correct(self, typed: str, prev: str | None = None, sentence_start: bool = False,
+                unsure: bool = False) -> Correction | None:
+        """typed: ordet slik det står. prev: forrige ord (små bokstaver), START etter punktum, None hvis ukjent.
+        unsure: vi vet ikke om dette er et helt ord (første ord etter klikk/vindusbytte). Da rettes bare
+        åpenbare enkeltfeil til vanlige ord, og ord som finnes får alltid stå."""
         n = len(typed)
         low = typed.lower()
         if n == 0 or n > 30:
@@ -266,9 +269,11 @@ class Engine:
         if low in self.lex:
             if case_fix:
                 return finish(low, "store bokstaver")
+            if unsure:
+                return None
             return self._real_word(typed, low, prev, finish)
 
-        return self._unknown_word(typed, low, prev, finish, strict=(case == "title"))
+        return self._unknown_word(typed, low, prev, finish, strict=(case == "title" or unsure), unsure=unsure)
 
     # ------------------------------------------------------------ gyldige ord som ikke står i ordlisten
     def _best_logp(self, w: str) -> float:
@@ -303,7 +308,7 @@ class Engine:
         return False
 
     # ------------------------------------------------------------ ord som ikke finnes
-    def _unknown_word(self, typed, low, prev, finish, strict: bool):
+    def _unknown_word(self, typed, low, prev, finish, strict: bool, unsure: bool = False):
         if len(low) >= 7:
             # Ser det ut som et riktig sammensatt/bøyd ord, lar vi det være - med mindre det finnes
             # et vanlig ord bare én billig tastefeil unna ("skufffet" -> "skuffet").
@@ -323,12 +328,14 @@ class Engine:
                            or not (_single_slip(low, c) or c in _stutter_fixes(low))
                            or (len(c) < 4 and sorted(c) != sorted(low))):   # korte ord: bare ombytte ("Jge")
                 continue
+            if unsure and (c[:2] != low[:2] or abs(len(c) - len(low)) > 1):
+                continue                            # kan være slutten av et ord: starten må stemme
             s = K * cost - self.logp(c, prev)
             scored.append((s, c))
         scored.sort()
 
         best = scored[0] if scored else None
-        split = self._split(low, prev) if len(low) >= 5 else None
+        split = self._split(low, prev) if len(low) >= 5 and not unsure else None
         if split and (best is None or split[0] < best[0]):
             return finish(split[1], "manglende mellomrom", split[0])
         if best is None and not strict:
