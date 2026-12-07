@@ -172,24 +172,25 @@ class Engine:
                 return hit
         lex = self.lex
         found: set[str] = set()
+        counted = lex.counted                  # to feil: bare ord vi har telt (ordbøkene er tregere)
         e1 = edits1(w, True)
-        found.update(c for c in e1 if c in lex)
+        found.update(c for c in e1 if c in lex)      # én feil: også ordbøkene
         if len(w) <= 13:
             # To feil: (a) to sannsynlige feil, (b) én hvilken som helst feil + en ekstra/byttet bokstav,
             # (c) en ekstra bokstav + én hvilken som helst feil. Dekker "cocluision" -> "conclusion"
             # (manglende n + ekstra i) uten å prøve alle 600 x 600 kombinasjoner.
             for x in edits1(w, False) if len(w) > 3 else e1:
                 for y in edits1(x, False):
-                    if y in lex:
+                    if counted(y):
                         found.add(y)
             if len(w) > 3:
                 for x in e1:
                     for y in _deletes_transposes(x):
-                        if y in lex:
+                        if counted(y):
                             found.add(y)
                 for x in _deletes_transposes(w):
                     for y in edits1(x, True):
-                        if y in lex:
+                        if counted(y):
                             found.add(y)
         found.discard(w)
         stutter = {c for c in _stutter_fixes(w) if c in lex and c != w}

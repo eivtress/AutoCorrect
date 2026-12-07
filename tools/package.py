@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
-DATA_FILES = ("lexicon.tsv", "bigrams_nb.bin", "bigrams_en.bin")
+DATA_FILES = ("lexicon.tsv", "bigrams_nb.bin", "bigrams_en.bin", "dict_nb.bin", "dict_en.bin", "KILDER.txt")
 
 README = """AutoKorrektur {version}
 =====================

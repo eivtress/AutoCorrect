@@ -63,7 +63,7 @@ def run(eng: Engine, sents, rng, label: str):
     ok = wrong = none = became_word = 0
     wrong_examples = []
     none_examples = []
-    t_max = 0.0
+    t_max, t_word = 0.0, ""
     for toks in sents:
         eng.reset_language()
         prev, first = START, True
@@ -82,7 +82,9 @@ def run(eng: Engine, sents, rng, label: str):
                 else:
                     t0 = time.perf_counter()
                     r = eng.correct(typed, prev, sentence_start=first)
-                    t_max = max(t_max, time.perf_counter() - t0)
+                    dt = time.perf_counter() - t0
+                    if dt > t_max:
+                        t_max, t_word = dt, typed
                     got = r.corrected if r else typed
                     if typed.lower() in eng.lex and r is None:
                         became_word += 1
@@ -114,7 +116,7 @@ def run(eng: Engine, sents, rng, label: str):
     print(f"  Rettet riktig : {ok / max(tot, 1):6.1%}")
     print(f"  Feil rettelse : {wrong / max(tot, 1):6.1%}")
     print(f"  Ikke rettet   : {none / max(tot, 1):6.1%}")
-    print(f"  Tregeste oppslag: {t_max * 1000:.0f} ms")
+    print(f"  Tregeste oppslag: {t_max * 1000:.0f} ms ({t_word})")
     for t, w, c in wrong_examples:
         print(f"    skrev {t!r:16} mente {w!r:14} fikk {c!r}")
     print("  Eksempler som ikke ble rettet:")

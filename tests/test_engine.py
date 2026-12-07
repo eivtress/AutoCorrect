@@ -101,6 +101,16 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(e.correct("Prosjektetet", START, True).corrected, "Prosjektet")
         self.assertEqual(e.correct("dokumentetet", "i").corrected, "dokumentet")
 
+    def test_technical_words_left_alone(self):
+        e = self.eng
+        e.reset_language()
+        for w in ["kupling", "flens", "flenser", "klammer", "klammeren", "søyle", "bøyle", "bjelker",
+                  "stålbjelke", "armering"]:
+            self.assertIsNone(e.correct(w, "en"), w)
+        e.reset_language()
+        for w in ["flanges", "clamped", "brackets"]:
+            self.assertIsNone(e.correct(w, "the"), w)
+
     def test_typo_cost_keyboard(self):
         self.assertLess(typo_cost("sp", "så"), 0.5)          # p og å er naboer
         self.assertLess(typo_cost("ikek", "ikke"), 0.5)      # ombytte

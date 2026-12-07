@@ -8,8 +8,10 @@ så hele modellen tar lite minne og lastes på et øyeblikk.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import struct
+import sys
 from array import array
 from bisect import bisect_left
 from pathlib import Path
@@ -18,6 +20,33 @@ NB, EN = "nb", "en"
 LANGS = (NB, EN)
 START = "<s>"
 FLOOR = -23.0          # logp for et ord språket ikke kjenner
+DICT_LOGP = -17.0      # ord som bare står i ordboka (fagord, sjeldne bøyninger): gyldige, men sjeldne
+
+
+def word_hash(w: str) -> int:
+    """Stabil 64-bits hash av et ord (ordbøkene lagres som sorterte hash-verdier)."""
+    return int.from_bytes(hashlib.blake2b(w.encode("utf-8"), digest_size=8).digest(), "little")
+
+
+class WordSet:
+    """Sortert array av hash-verdier: "finnes ordet?" for over en halv million ord med lite minne."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.h = array("Q")
+        if path is not None and path.exists():
+            self.h.frombytes(path.read_bytes())
+            if sys.byteorder != "little":
+                self.h.byteswap()
+
+    def __len__(self) -> int:
+        return len(self.h)
+
+    def __contains__(self, w: str) -> bool:
+        if not self.h:
+            return False
+        k = word_hash(w)
+        i = bisect_left(self.h, k)
+        return i < len(self.h) and self.h[i] == k
 
 
 class Bigrams:
@@ -52,6 +81,7 @@ class Lexicon:
         self.proper: set[str] = set()
         self.bigrams: dict[str, Bigrams | None] = {NB: None, EN: None}
         self.extra: dict[str, float] = {}                    # ord lagt til av brukeren / læring
+        self.dict: dict[str, WordSet] = {NB: WordSet(), EN: WordSet()}   # fullstendige ordbøker
 
     # ------------------------------------------------------------ lasting
     def load(self, data_dir: Path) -> None:
@@ -68,6 +98,7 @@ class Lexicon:
                 if "N" in flags:
                     self.proper.add(w)
         for lang in LANGS:
+            self.dict[lang] = WordSet(data_dir / f"dict_{lang}.bin")
             p = data_dir / f"bigrams_{lang}.bin"
             if p.exists():
                 b = Bigrams(p)
@@ -81,17 +112,25 @@ class Lexicon:
 
     # ------------------------------------------------------------ oppslag
     def __contains__(self, w: str) -> bool:
+        return w in self.ids or w in self.extra or w in self.dict[NB] or w in self.dict[EN]
+
+    def counted(self, w: str) -> bool:
+        """Rask sjekk uten ordbøkene (brukes for de mange to-feil-kandidatene)."""
         return w in self.ids or w in self.extra
 
+    def in_dict_only(self, w: str) -> bool:
+        """Står bare i ordboka (ikke i tekstene vi har telt): gyldig, men vi vet ikke hvor vanlig."""
+        return w not in self.ids and w not in self.extra and (w in self.dict[NB] or w in self.dict[EN])
+
     def known_in(self, w: str, lang: str) -> bool:
-        i = self.ids.get(w)
-        return i is not None and self.uni[lang][i] > FLOOR
+        return self.logp(w, lang) > FLOOR
 
     def logp(self, w: str, lang: str) -> float:
         i = self.ids.get(w)
-        if i is None:
-            return self.extra.get(w, FLOOR)
-        return self.uni[lang][i]
+        lp = self.extra.get(w, FLOOR) if i is None else self.uni[lang][i]
+        if lp < DICT_LOGP and w in self.dict[lang]:
+            return DICT_LOGP
+        return lp
 
     def logp_given(self, w: str, prev: str | None, lang: str) -> float:
         """log P(w | prev) for ett språk. prev=None: ingen kontekst."""

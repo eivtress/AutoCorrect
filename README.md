@@ -54,6 +54,10 @@ Filene ligger i `%APPDATA%\AutoKorrektur`, og oppdateringer rører dem aldri. Å
 `data/` er bygget av `tools/build_data.py` fra:
 - [Leipzig Corpora Collection](https://wortschatz.uni-leipzig.de): `nob_newscrawl_2019_1M` og `eng_news_2023_300K` (CC BY 4.0).
 - [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords): ord fra filmtekster for hverdagsspråk (CC BY-SA 4.0).
+- [Norsk ordbank bokmål 2005](https://www.nb.no/sprakbanken/ressurskatalog/oai-nb-no-sbr-5/) fra Språkbanken (Universitetet i Bergen og Språkrådet): alle bøyningsformer, så fagord og sjeldne ord ikke «rettes» (CC BY 4.0).
+- [SCOWL / en-wl](https://github.com/en-wl/wordlist) hunspell en_US-large og en_GB-large, © Kevin Atkinson m.fl. (MIT-lignende lisens).
+
+Ordbøkene bygges med `python tools/build_dict.py` (se toppen av filen) og lagres som `data/dict_nb.bin` og `data/dict_en.bin`.
 
 Hver 50. setning i korpusene holdes utenfor modellen og brukes bare til `benchmark.py`.
 
