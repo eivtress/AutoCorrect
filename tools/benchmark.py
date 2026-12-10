@@ -1,7 +1,10 @@
 """
 benchmark.py - måler rettekvaliteten på setninger modellen ALDRI har sett (hver 50. setning i korpuset).
 
-  python tools/benchmark.py --nb <nob-sentences.txt> [--en <eng-sentences.txt>] [--n 3000]
+  python tools/benchmark.py            # norsk og engelsk samtidig, sammenlignes med lagret måling
+  python tools/benchmark.py --quick    # 500 setninger: rask sjekk mens du prøver deg frem
+  python tools/benchmark.py --save     # lagre resultatet som ny sammenligningsmåling
+Korpuset hentes med  python tools/get_data.py
 
 Måler to ting:
   1. Falske rettelser: riktig skrevne ord som motoren likevel endrer (skal være nær 0).
@@ -122,6 +125,9 @@ def run(eng: Engine, sents, rng, label: str):
     print("  Eksempler som ikke ble rettet:")
     for t, w in none_examples:
         print(f"    skrev {t!r:16} mente {w!r}")
+    return {"falske_ord_%": round(100 * fp / max(words, 1), 3), "rettet_%": round(100 * ok / max(tot, 1), 1),
+            "feil_rettelse_%": round(100 * wrong / max(tot, 1), 1), "ikke_rettet_%": round(100 * none / max(tot, 1), 1),
+            "tregeste_ms": round(t_max * 1000)}
 
 
 def run_pairs(eng: Engine, sents, rng, label: str):
@@ -160,23 +166,76 @@ def run_pairs(eng: Engine, sents, rng, label: str):
     print(f"Flyttet mellomrom rettet riktig: {ok} av {tried} ({ok / max(tried, 1):.1%})")
     for a, b, c in miss_ex:
         print(f"    {a} {b} -> {c}")
+    return {"falske_par_%": round(100 * fp / max(pairs, 1), 3), "mellomrom_rettet_%": round(100 * ok / max(tried, 1), 1)}
+
+
+CORPORA = ROOT / "build" / "cache" / "corpora"
+DEFAULT = {"nb": CORPORA / "nob_newscrawl_2019_1M-sentences.txt", "en": CORPORA / "eng_news_2023_300K-sentences.txt"}
+BASELINE = ROOT / "tools" / "benchmark_baseline.json"
+LOWER_IS_BETTER = ("falske", "feil_rettelse", "ikke_rettet", "tregeste")
+
+
+def one_language(job):
+    """Kjøres i egen prosess per språk, så norsk og engelsk måles samtidig."""
+    import contextlib
+    import io
+    lang, path, n, aggr = job
+    lex = Lexicon()
+    lex.load(ROOT / "data")
+    eng = Engine(lex, aggr, prefer=lang)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        sents = sentences(path, n)
+        m = run(eng, sents, random.Random(1), lang)
+        m.update(run_pairs(eng, sents, random.Random(2), lang))
+    return lang, out.getvalue(), m
+
+
+def compare(key: str, now: dict, base: dict | None) -> None:
+    if not base:
+        print(f"\n(Ingen lagret måling for «{key}». Lagre denne med --save.)")
+        return
+    print(f"\n=== Endring fra lagret måling ({base.get('versjon', '?')}, {key}) ===")
+    for lang, m in now.items():
+        for k, v in m.items():
+            old = base.get(lang, {}).get(k)
+            if old is None or k == "tregeste_ms":
+                continue
+            d = v - old
+            better = (d < 0) if k.startswith(LOWER_IS_BETTER) else (d > 0)
+            mark = "" if abs(d) < 1e-9 else ("  bedre" if better else "  VERRE")
+            print(f"  {lang} {k:20} {old:>8} -> {v:<8}{mark}")
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--nb", type=Path)
-    ap.add_argument("--en", type=Path)
-    ap.add_argument("--n", type=int, default=2000)
+    import json
+    from concurrent.futures import ProcessPoolExecutor
+    from autokorrektur import __version__
+    ap = argparse.ArgumentParser(description="Måler rettekvaliteten og sammenligner med forrige lagrede måling.")
+    ap.add_argument("--nb", type=Path, default=DEFAULT["nb"])
+    ap.add_argument("--en", type=Path, default=DEFAULT["en"])
+    ap.add_argument("--n", type=int, default=2000, help="antall setninger per språk (standard 2000)")
+    ap.add_argument("--quick", action="store_true", help="500 setninger: rask sjekk mens du prøver deg frem")
     ap.add_argument("--aggr", type=float, default=1.0)
+    ap.add_argument("--save", action="store_true", help="lagre resultatet som ny sammenligningsmåling")
     a = ap.parse_args()
-    lex = Lexicon()
-    lex.load(ROOT / "data")
-    for path, lang in ((a.nb, "nb"), (a.en, "en")):
-        if path:
-            eng = Engine(lex, a.aggr, prefer=lang)
-            sents = sentences(path, a.n)
-            run(eng, sents, random.Random(1), lang)
-            run_pairs(eng, sents, random.Random(2), lang)
+    n = 500 if a.quick else a.n
+    jobs = [(lang, p, n, a.aggr) for lang, p in (("nb", a.nb), ("en", a.en)) if p and p.exists()]
+    if not jobs:
+        sys.exit("Fant ikke korpuset. Kjør først:  python tools/get_data.py")
+    with ProcessPoolExecutor(len(jobs)) as pool:
+        results = list(pool.map(one_language, jobs))
+    now = {}
+    for lang, text, m in results:
+        print(text, end="")
+        now[lang] = m
+    key = f"n={n},aggr={a.aggr}"
+    saved = json.loads(BASELINE.read_text(encoding="utf-8")) if BASELINE.exists() else {}
+    compare(key, now, saved.get(key))
+    if a.save:
+        saved[key] = {"versjon": __version__, **now}
+        BASELINE.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"\nLagret som sammenligningsmåling for «{key}».")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 
 ## Hver gang du gir ut en ny versjon
 1. Øk versjonsnummeret i `autokorrektur/__init__.py`, for eksempel fra `3.1.0` til `3.1.1`.
-2. Bygg pakken:
+2. Bygg pakken. Testene kjøres først, og pakken bygges ikke hvis noen av dem feiler:
    ```
    python tools/package.py --repo brukernavn/autokorrektur --notes "Kort om hva som er nytt"
    ```
@@ -21,6 +21,7 @@
    2. Lag en tag som heter `v<versjon>`, for eksempel `v3.1.1`.
    3. Dra **alle tre** filene fra `dist/` inn i feltet for vedlegg.
    4. Klikk **Publish release**.
+4. Sjekk at utgivelsen er hel: `python tools/verify_release.py <versjon>`.
 
 Kollegenes app ser etter nye versjoner 20 sekunder etter start og deretter hver 12. time.
 Når den finner en, viser den et varsel ved klokken. De kan også velge **Se etter oppdateringer nå** i menyen.

@@ -1,0 +1,44 @@
+{
+  "n=500,aggr=1.0": {
+    "versjon": "3.2.0",
+    "nb": {
+      "falske_ord_%": 0.34,
+      "rettet_%": 90.0,
+      "feil_rettelse_%": 7.8,
+      "ikke_rettet_%": 2.1,
+      "tregeste_ms": 121,
+      "falske_par_%": 0.089,
+      "mellomrom_rettet_%": 82.8
+    },
+    "en": {
+      "falske_ord_%": 0.142,
+      "rettet_%": 93.5,
+      "feil_rettelse_%": 6.5,
+      "ikke_rettet_%": 0.0,
+      "tregeste_ms": 118,
+      "falske_par_%": 0.0,
+      "mellomrom_rettet_%": 90.3
+    }
+  },
+  "n=2000,aggr=1.0": {
+    "versjon": "3.2.0",
+    "nb": {
+      "falske_ord_%": 0.276,
+      "rettet_%": 91.1,
+      "feil_rettelse_%": 7.5,
+      "ikke_rettet_%": 1.4,
+      "tregeste_ms": 964,
+      "falske_par_%": 0.09,
+      "mellomrom_rettet_%": 81.3
+    },
+    "en": {
+      "falske_ord_%": 0.151,
+      "rettet_%": 92.3,
+      "feil_rettelse_%": 7.4,
+      "ikke_rettet_%": 0.3,
+      "tregeste_ms": 380,
+      "falske_par_%": 0.0,
+      "mellomrom_rettet_%": 88.7
+    }
+  }
+}

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Commits i dette offentlige repoet skal bare ha GitHub-adressen som skjuler e-posten din.
+allowed="users.noreply.github.com"
+for ident in "$(git var GIT_AUTHOR_IDENT)" "$(git var GIT_COMMITTER_IDENT)"; do
+  case "$ident" in
+    *"$allowed>"*) ;;
+    *)
+      echo "Stoppet: commit-e-posten er ikke en $allowed-adresse:" >&2
+      echo "  $ident" >&2
+      echo "Sett den med:  git config user.email 111849551+eivtress@users.noreply.github.com" >&2
+      exit 1 ;;
+  esac
+done

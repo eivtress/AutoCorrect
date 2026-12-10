@@ -8,6 +8,7 @@ app.py - starter AutoKorrektur med ikon ved klokken.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -81,6 +82,7 @@ class App:
 
         self.eng = build_engine(self.cfg)
         self.admin = win32.is_admin()
+        self.started = time.time()
         app = self
 
         class Output:
@@ -342,11 +344,41 @@ class App:
 
     def _refresh_tip(self) -> None:
         last = -1
+        n = 0
         while not self.quitting:
             time.sleep(5)
             if self.tray and self.tracker.corrections != last:
                 last = self.tracker.corrections
                 self.tray.set_state(self.tracker.enabled, self._tip())
+            n += 1
+            if n % 12 == 1:                                  # hvert minutt
+                self._write_status()
+
+    def status(self) -> dict:
+        """Tilstanden til appen, uten noe av det du skriver. Skrives til status.json for feilsøking."""
+        now = time.monotonic()
+        return {
+            "versjon": __version__,
+            "pid": os.getpid(),
+            "oppdatert": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "startet": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.started)),
+            "på": self.tracker.enabled,
+            "administrator": self.admin,
+            "rettelser": self.tracker.corrections,
+            "sekunder_siden_tast": round(now - self.router.last_key),
+            "sekunder_siden_tast_eller_mus": round(now - self.router.last_event),
+            "hook_installert_på_nytt": self.hook.reinstalls,
+            "sendinger": dict(self.injector.stats),
+            "motor_ledig": self.worker.idle(),
+        }
+
+    def _write_status(self) -> None:
+        try:
+            tmp = USER_DIR / "status.json.tmp"
+            tmp.write_text(json.dumps(self.status(), ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, USER_DIR / "status.json")
+        except Exception:                                    # noqa: BLE001 - feilsøking skal aldri stoppe appen
+            pass
 
 
 def _first_run_install() -> bool:

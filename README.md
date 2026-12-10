@@ -25,6 +25,7 @@ Filene ligger i `%APPDATA%\AutoKorrektur`, og oppdateringer rører dem aldri. Å
 - `learned_words.txt`: ord appen har lært fordi du angret rettelsen.
 - `config.json`: innstillingene fra menyen, pluss `extra_blocked_processes` for programmer som aldri skal røres.
 - `feil.log`: tekniske feilmeldinger, hvis noe går galt. Den inneholder aldri det du skriver.
+- `status.json`: appens tilstand, oppdatert hvert minutt: versjon, om den er på, antall rettelser og når tastaturet sist ble sett. Brukes til feilsøking og inneholder aldri det du skriver.
 
 ## Hva er nytt i v3
 - **Ingen doble mellomrom eller tegn i feil rekkefølge.** v2 holdt tilbake mellomrommet og alt du skrev mens motoren tenkte. Hvis Windows ble utålmodig, slapp det tastetrykket gjennom, og v2 skrev det en gang til. v3 stopper aldri tastetrykkene dine mens motoren tenker. Når rettelsen er klar, sletter v3 tilbake til ordet og skriver rettelsen pluss det du har rukket å skrive etterpå. Hvert tastetrykk er sett, så v3 vet nøyaktig hva som står der. Tastetrykk holdes bare igjen de få millisekundene rettelsen er på vei inn, og spilles av i riktig rekkefølge etterpå.
@@ -48,7 +49,8 @@ Filene ligger i `%APPDATA%\AutoKorrektur`, og oppdateringer rører dem aldri. Å
 
 ## Testing
 - `python -m unittest discover -s tests`: tester motoren og hele kjeden i en simulert Windows-inndatakø. Testene skriver veldig fort mot en treg motor og sjekker at det aldri blir doble mellomrom eller tegn som forsvinner.
-- `python tools/benchmark.py --nb <setningsfil>`: måler rettekvaliteten (krever korpuset, se under).
+- `python tools/benchmark.py`: måler rettekvaliteten på norsk og engelsk og sammenligner med forrige lagrede måling (`--quick` for en rask sjekk, `--save` for å lagre). Korpuset hentes med `python tools/get_data.py`.
+- `python tools/live_test.py`: skriver ekte tastetrykk mot appen som kjører, i et eget testvindu.
 
 ## Data
 `data/` er bygget av `tools/build_data.py` fra:

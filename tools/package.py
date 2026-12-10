@@ -98,7 +98,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", help="GitHub eier/repo der oppdateringene publiseres, f.eks. ola/autokorrektur")
     ap.add_argument("--notes", default="", help="Kort tekst om hva som er nytt (vises før oppdatering)")
+    ap.add_argument("--skip-tests", action="store_true", help="Bygg uten å kjøre testene (bare for feilsøking)")
     a = ap.parse_args()
+
+    if not a.skip_tests:
+        print("Kjører testene før pakken bygges ...", flush=True)
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=ROOT)
+        if r.returncode != 0:
+            sys.exit("Testene feilet. Pakken er ikke bygget, så en ødelagt versjon kan ikke gis ut.")
 
     ver = version()
     py = platform.python_version()
