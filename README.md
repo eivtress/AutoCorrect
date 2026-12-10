@@ -4,7 +4,7 @@ Retter skrivefeil automatisk i **alle** Windows-programmer når du trykker mello
 Du trenger bare Python 3.10 eller nyere. Ingen pip-pakker.
 
 ## Kom i gang
-**Kolleger:** Pakk ut `AutoKorrektur-<versjon>.zip`, dobbeltklikk `AutoKorrektur.exe` og svar **Ja** for å installere.
+Pakk ut `AutoKorrektur-<versjon>.zip`, dobbeltklikk `AutoKorrektur.exe` og svar **Ja** for å installere.
 Appen trenger ikke Python eller administratorrettigheter. Den starter når du logger på og ligger som et blått ikon ved klokken.
 
 **Utvikling (denne mappen):**
