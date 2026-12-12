@@ -111,6 +111,13 @@ class EngineTests(unittest.TestCase):
         for w in ["flanges", "clamped", "brackets"]:
             self.assertIsNone(e.correct(w, "the"), w)
 
+    def test_compound_with_short_head(self):
+        e = self.eng
+        e.reset_language()
+        for w in ["ukeplan", "ukeplanen", "bilvei", "hustak"]:      # sammensatte ord med kort førsteledd
+            self.assertIsNone(e.correct(w, "en"), w)
+        self.assertEqual(e.correct("jegliker", None).corrected, "jeg liker")   # småord: glemt mellomrom
+
     def test_typo_cost_keyboard(self):
         self.assertLess(typo_cost("sp", "så"), 0.5)          # p og å er naboer
         self.assertLess(typo_cost("ikek", "ikke"), 0.5)      # ombytte

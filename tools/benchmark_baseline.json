@@ -21,22 +21,22 @@
     }
   },
   "n=2000,aggr=1.0": {
-    "versjon": "3.2.0",
+    "versjon": "3.2.2",
     "nb": {
-      "falske_ord_%": 0.276,
-      "rettet_%": 91.1,
+      "falske_ord_%": 0.259,
+      "rettet_%": 90.9,
       "feil_rettelse_%": 7.5,
-      "ikke_rettet_%": 1.4,
-      "tregeste_ms": 964,
+      "ikke_rettet_%": 1.6,
+      "tregeste_ms": 75,
       "falske_par_%": 0.09,
       "mellomrom_rettet_%": 81.3
     },
     "en": {
-      "falske_ord_%": 0.151,
-      "rettet_%": 92.3,
+      "falske_ord_%": 0.14,
+      "rettet_%": 92.2,
       "feil_rettelse_%": 7.4,
-      "ikke_rettet_%": 0.3,
-      "tregeste_ms": 380,
+      "ikke_rettet_%": 0.4,
+      "tregeste_ms": 85,
       "falske_par_%": 0.0,
       "mellomrom_rettet_%": 88.7
     }

@@ -367,7 +367,8 @@ class App:
             "rettelser": self.tracker.corrections,
             "sekunder_siden_tast": round(now - self.router.last_key),
             "sekunder_siden_tast_eller_mus": round(now - self.router.last_event),
-            "hook_installert_på_nytt": self.hook.reinstalls,
+            "hook_var_borte": self.hook.lost,
+            "hook_installert_på_nytt": self.hook.reinstalls,     # inkl. forebyggende hvert 30. sekund
             "sendinger": dict(self.injector.stats),
             "motor_ledig": self.worker.idle(),
         }

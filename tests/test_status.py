@@ -19,7 +19,7 @@ class StatusTests(unittest.TestCase):
         app.admin = False
         app.tracker = SimpleNamespace(enabled=True, corrections=3, text="hemmelig tekst")
         app.router = SimpleNamespace(last_key=now - 2, last_event=now - 1)
-        app.hook = SimpleNamespace(reinstalls=1)
+        app.hook = SimpleNamespace(reinstalls=1, lost=0)
         app.injector = SimpleNamespace(stats={"fix": 3, "replayed": 0, "timeouts": 0})
         app.worker = SimpleNamespace(idle=lambda: True)
         s = app.status()

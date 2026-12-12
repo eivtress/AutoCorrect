@@ -28,6 +28,7 @@ REAL_WORD_MAX_COST = 0.6     # bare billige enkeltfeil (nabotast, ombytte, dobbe
 COMMON_WORD_LOGP = -12.0     # ord vanligere enn dette endres aldri
 SPLIT_COST = 0.7             # glemt mellomrom ("jegliker" -> "jeg liker")
 SPLIT_COMMON_LOGP = -6.5     # ... bare når ett av ordene er blant de ~150 vanligste
+SHORT_HEAD_MIN_LOGP = -11.5  # kort førsteledd i sammensatte ord ("uke"-plan) må være et vanlig ord
 # Endelser for bøyde former (norsk og engelsk), lengste først
 SUFFIXES = sorted({
     "ene", "ane", "ene", "er", "en", "et", "a", "e", "t", "s", "ne", "ere", "est", "este", "ende", "ing",
@@ -290,6 +291,11 @@ class Engine:
                 return True
         return False
 
+    def _short_head(self, a: str) -> bool:
+        """Et kort ord (3 bokstaver) som kan stå først i et sammensatt ord: "uke" i "ukeplan", "bil" i
+        "bilvei". Småord som "jeg" og "det" er for vanlige: "jegliker" er glemt mellomrom, ikke ett ord."""
+        return len(a) == 3 and SPLIT_COMMON_LOGP > self._best_logp(a) > SHORT_HEAD_MIN_LOGP
+
     def plausible_new_word(self, w: str) -> bool:
         """Sammensatt eller bøyd ord som er riktig skrevet selv om det ikke står i ordlisten.
         Norsk har uendelig mange sammensetninger ("lærerstreik", "klatretrening")."""
@@ -298,7 +304,7 @@ class Engine:
         n = len(w)
         for i in range(2, n - 3):
             a, b = w[:i], w[i:]
-            if len(a) < 4 and a not in PREFIXES:
+            if len(a) < 4 and a not in PREFIXES and not self._short_head(a):
                 continue
             if not (self._known(b, -13.0) or (len(b) >= 6 and self._inflected(b))):
                 continue

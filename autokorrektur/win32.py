@@ -362,6 +362,29 @@ def already_running(name: str = "Local\\AutoKorrekturV3", wait: float = 0.0) -> 
         time.sleep(0.25)
 
 
+user32.OpenInputDesktop.restype = wt.HANDLE
+user32.OpenInputDesktop.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+user32.CloseDesktop.argtypes = (wt.HANDLE,)
+user32.GetUserObjectInformationW.argtypes = (wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
+                                             ctypes.POINTER(wt.DWORD))
+
+
+def on_normal_desktop() -> bool:
+    """False når PC-en er låst eller et UAC-vindu vises: da går tastetrykk til et eget skrivebord
+    som ingen hook kan se, og det er ikke tegn på at hooken er borte."""
+    h = user32.OpenInputDesktop(0, False, 0x0001)          # DESKTOP_READOBJECTS
+    if not h:
+        return False
+    try:
+        buf = ctypes.create_unicode_buffer(64)
+        need = wt.DWORD()
+        if not user32.GetUserObjectInformationW(h, 2, buf, ctypes.sizeof(buf), ctypes.byref(need)):  # UOI_NAME
+            return True
+        return buf.value.lower() == "default"
+    finally:
+        user32.CloseDesktop(h)
+
+
 def ms_since_last_input() -> int:
     lii = LASTINPUTINFO()
     lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
@@ -380,7 +403,9 @@ class HookLoop:
         self._mouse_proc = HOOKPROC(self._mouse_fn)
         self._ctrl = CTRLHANDLER(self._on_ctrl)
         self.thread_id = 0
-        self.reinstalls = 0
+        self.reinstalls = 0         # alle nyinstallasjoner, også forebyggende
+        self.lost = 0               # ganger hooken faktisk var borte
+        self.lost_info = ""
 
     KB_QUIET = 30.0
 
@@ -459,7 +484,11 @@ class HookLoop:
                 _, blocked = watcher()
                 if blocked and not watcher.admin:
                     continue                              # administratorvindu: hooken får ikke se noe der
+                if lost and not on_normal_desktop():
+                    continue                              # låst PC / UAC: ingen hook ser tastetrykkene der
                 if lost:
+                    self.lost_info = (f"stille i {silent:.1f} s, siste input for {idle_ms} ms siden, "
+                                      f"forgrunn: {process_info(user32.GetForegroundWindow())[0] or '?'}")
                     last_try = now
                 else:
                     last_quiet = now
@@ -485,7 +514,8 @@ class HookLoop:
                 if msg.message == WM_REINSTALL and not msg.hWnd:
                     self.reinstalls += 1
                     if msg.wParam:
-                        self.log("hook: var borte; installerer den på nytt")
+                        self.lost += 1
+                        self.log(f"hook: var borte ({self.lost_info}); installerer den på nytt")
                     self._install()
                     if hasattr(self.router, "on_hook_reinstalled"):
                         self.router.on_hook_reinstalled()
